@@ -1,326 +1,266 @@
 # Kredo
 
-**A multilingual lending-platform prototype built with AI, directed by Paul Ericksen.**
+**A microlending demo in five languages, built with AI and directed by [@nuclearspike](https://github.com/nuclearspike).**
 
-Kredo demonstrates role-based workflows, five-language content, API compatibility
-and auditable commands in an Elixir/Phoenix application. All people, loans and
-financial activity are simulated. It is an independent engineering experiment,
-unaffiliated with Kiva, and separate from my KivaLens product.
+What should four people see when a borrower makes her last payment?
 
-**Start here:** [three-minute demo](docs/DEMO.md) ·
-[portfolio case study](docs/PORTFOLIO.md) ·
-[run locally](#running-it) · [known limitations](#-what-this-is-not).
+In [one Kredo test](test/kiva_web/live/shared_loan_facts_test.exs), Rosa makes
+the final $50 payment on a $100 loan. Her partner records it once. Rosa sees
+**No quedan pagos** (no payments remain). One lender sees a $37.50 share of
+that payment. The other sees $12.50. A second browser tab cannot record the
+same payment twice.
 
-The demo shows what is implemented and names the boundaries. The source is
-available under the existing noncommercial license; see [LICENSE](LICENSE).
+Kredo runs locally with Elixir, Phoenix LiveView and PostgreSQL. It uses
+synthetic people, loans and payments. This independent experiment has no
+affiliation with Kiva Microfunds. It is separate from KivaLens.
+
+[Three-minute demo](docs/DEMO.md) · [Run locally](#running-it) ·
+[What changed](#what-changed-in-december) · [Project hours](#the-experiment) ·
+[Known limits](#known-limits) · [License](#license)
 
 ## The experiment
 
-How much working product can a handful of AI-assisted sessions produce?
+**About 25 hours of active session time through the December 25, 2026 merge.**
+The [August estimate](https://github.com/nuclearspike/kredo/commit/661de5dfd44710b1ff28bb4465b095131ea020e4)
+covered the first 15.8 hours. Later work added about 9.2 hours.
 
-This repository explores that question through a working prototype: multiple
-actors with different needs, simulated lending, content in five languages and
-an API compatibility layer. It runs locally, with documented gaps. This is an
-engineering example, not a service for real borrowers or lenders.
+| Period in 2026 | Work | Approx. hours |
+|---|---|---:|
+| June 27 – July 28 | First prototype, five languages, APIs and demo data | 8.6 |
+| August 10–12 | Kredo name, publication work and five role audits | 7.2 |
+| August 12, after the estimate | Repayment schedules, API performance and screenshot gallery | 5.0 |
+| October | Review, demo, case study and public source release | 1.1 |
+| December 14–25 | Loan corrections, contributions, repayments, audit records and merge checks | 3.1 |
+| **Total** | **Through [`f92ba1a`](https://github.com/nuclearspike/kredo/commit/f92ba1a9d711e0ce6dcf8046b9fbe5abc196a856)** | **25** |
 
-**Historical session-time estimate, through August 2026:**
+The first two rows retain the original Claude Code estimate. The later rows
+use timestamps from available Kredo sessions in Claude Code and Codex.
+Each session contributes the time between events up to 30 minutes apart.
+Concurrent sessions count once. This measure includes agent work. It excludes
+time away from the sessions and this README update. The logs stay private.
 
-| | |
-|---|---|
-| Building everything below | **~8.6 h** at the keyboard, in four sittings between 27 Jun and 28 Jul |
-| Rebranding, release preparation, and auditing it (see `docs/storytime/`) | ~7.2 h across three more days |
-| Total | **~15.8 h** |
+I made the product and design decisions. AI agents wrote
+the code, demo content, tests and audits. After the first build, I used the
+[role audits](docs/storytime/README.md) to check whether each person could
+complete a task across several screens.
 
-<sub>Measured from Claude Code session transcripts: time between consecutive
-messages, counting only gaps under 30 minutes as active, with overlapping
-parallel sessions merged. This is an approximate activity measure, not total
-engineering effort or a delivery estimate. It excludes later review and release
-preparation; the transcripts are private and are not part of this release.</sub>
+## What changed in December
 
-**Every line of this was written by AI.** The application, the five-language
-content, the API compatibility layer, the data generator, the tests, and the
-audits in `docs/storytime/` were all produced by an AI agent working under the
-[LSSD](docs/storytime/README.md) methodology. A human set direction, made the
-product decisions, and corrected the record — and wrote none of the code.
+The [August audits](docs/storytime/SYNTHESIS_five_actor_audit_2026-08-12.md)
+found 18 high-severity gaps when 309 tests passed. The December work followed
+a loan across accounts, with particular attention to what happens after a
+mistake, a retry or a change in another tab.
 
-**This is an unfinished prototype.** The actor-journey audits document gaps
-alongside the working implementation. The current [release check](docs/RELEASE-READINESS.md)
-distinguishes fresh verification from historical audit findings.
+| Who | What they can do now | Evidence |
+|---|---|---|
+| Partner and staff | Correct the same application, compare a translation with its source and retain the review history. The borrower can see who acts next without access to private notes. | [Application tests](test/kiva_web/live/application_correction_live_test.exs) |
+| Visitor | Choose a loan before sign-in. A lender returns to that loan with the search, language and valid amount intact. Sign-in alone creates no contribution. | [Return tests](test/kiva_web/live/loan_sign_in_test.exs) |
+| Lender | Confirm an exact amount. If only $25 remains, Kredo rejects a $100 request and asks for a new choice. A checkout retry cannot duplicate a contribution. | [Contribution tests](test/kiva/contribution_test.exs) |
+| Partner | Separate overdue, current and future installments. Select receipts across pages, preview the total and retry only the receipts that need attention. | [Receipt tests](test/kiva_web/live/daily_repayments_live_test.exs) |
+| Borrower and lenders | Check the same repayment from separate accounts. The borrower sees the next amount due or the end of the loan. Each lender sees their own share. | [Repayment tests](test/kiva_web/live/shared_loan_facts_test.exs) |
+| Auditor | Trace the history of a loan even when an optional field contains a value that JSON cannot represent. | [Audit tests](test/kiva/provenance_test.exs) |
 
-> **Unofficial and unaffiliated.** Kredo is an independent experiment inspired by
-> the Kiva model. It is **not affiliated with, endorsed by, or connected to Kiva**
-> (Kiva Microfunds). It ships a compatibility layer that emulates Kiva's
-> *published public API* so existing third-party clients can be pointed at it —
-> see [API compatibility](#api-surfaces) below.
+### December 25 verification
 
-> **Demo data only.** No real money and no real people. Every borrower name,
-> story, portrait, and translation is synthetic (AI-generated); repayments are
-> simulated; passwords are deliberately weak.
+[GitHub CI passed](https://github.com/nuclearspike/kredo/actions/runs/51749025083).
+The local suite passed **375 tests**, up from 320 at the
+[October release](docs/RELEASE-READINESS.md). One [batch test](test/kiva/daily_repayments_test.exs)
+confirmed **1,992 receipts** in a single operation. A separate
+[browser test](test/browser/repayments.mjs) checked cancellation, two tabs,
+partial success and retry. It checked 11 control groups in German at two widths,
+1,160 pixels with standard text and 320 pixels with 125% text.
 
----
+[![Kredo home page with loan cards for three borrowers](docs/screenshots/02-home.webp)](docs/screenshots/README.md)
 
-[![The Kredo home page: “Loans that change lives — in every language”, above a row of borrowers currently fundraising](docs/screenshots/02-home.webp)](docs/screenshots/README.md)
-
-<sub>**[→ 24-screen gallery](docs/screenshots/README.md)** — the lender's dashboard, the
-borrower's portal in three languages, the staff and admin surfaces, and the
-developer API explorer.</sub>
-
----
+The [24-screen gallery](docs/screenshots/README.md) shows the August 12 build.
+Use the [demo](docs/DEMO.md) for the December steps.
 
 ## What it actually does
 
-The complete loan lifecycle, with a different logged-in experience per actor:
+1. A field partner registers a borrower and drafts a loan. The workspace can
+   reuse facts from earlier loans.
+2. Staff review the original text and the four translations. Publication
+   requires approval in all five languages.
+3. Lenders choose amounts in $25 increments. They can support one loan, use
+   a basket or give a team credit for a contribution.
+4. The partner releases the funds. A schedule alone creates no payment
+   obligation. The borrower sees the next installment once repayment starts.
+5. The partner records receipts. Kredo updates the loan and sends notices to
+   the borrower and lenders in their own languages. **My impact** shows
+   cumulative repayments. Kredo has no wallet or balance available to lend again.
 
-1. **A field partner enrolls a borrower** and drafts a loan application in a
-   chat-assisted workspace — reusing facts from that borrower's prior loans
-   rather than retyping them — then submits it for review.
-2. **Staff review the listing** in a queue: approve and publish it, or send it
-   back with a reason. Translations into the other four languages enter their own
-   review queue with a `draft → machine → needs_review → approved` lifecycle.
-3. **The loan goes live** and lenders browse, filter, and fund it in $25
-   increments — alone, through a basket, or on behalf of a **lending team**.
-4. **The borrower is repaid, and repays.** The partner records repayments;
-   lenders watch money come back on a cumulative repayment chart and relend it.
-5. **Everyone gets told what changed.** Cross-actor state changes route through a
-   notification layer, so funding, disbursal, and repayment reach the people they
-   affect — in their own language.
+### Shared rules
 
-Alongside that:
-
-- **Five languages, as infrastructure rather than a translation pass.** Every
-  content entity has a localized sidecar row; reads go through a resolver with an
-  honest fallback badge when a translation is missing. English, Spanish, German,
-  French, Dutch.
-- **Lending teams** with their own message boards, on-demand post translation,
-  and lend-on-behalf-of-the-team attribution.
-- **One mutation path.** Every state change — button, form, or chat — goes
-  through a single audited command registry: role check → required inputs →
-  eligibility → deterministic handler → audit event. The AI assistant cannot
-  mutate anything directly; it previews a command and waits for confirmation.
-- **A trust layer**: trustees, endorsements, alternative underwriting checks, and
-  a hash-chained provenance trail per listing (who photographed it, who
-  translated it and how, who approved it).
-- **A developer portal** with self-service API keys, OAuth apps, and docs for all
-  API surfaces.
+- **Languages.** Kredo supports English, Spanish, German, French and Dutch.
+  The interface identifies content that falls back to English.
+- **Commands.** The interface and the assistant share
+  [`Kiva.Commands`](lib/kiva/commands.ex). It checks the role, inputs and
+  eligibility, then records the result. The assistant previews a proposed
+  change and waits for confirmation.
+- **Trust.** Loan pages show trustee endorsements. Staff can inspect the sources,
+  translations and approvals behind a listing. The audit records distinguish
+  synthetic history from events that occur in the app.
+- **Teams.** Lenders can share posts and request translations on team boards.
+- **Developers.** The portal provides API keys, OAuth applications and
+  documentation for each interface.
 
 ## API surfaces
 
-Four of them, because the point was to prove parity with a real-world contract
-and *then* design something better:
+The compatibility layer implements selected parts of Kiva’s public APIs.
+KivaLens served as the reference client. The v2 interfaces use a separate
+design. See the [compatibility guide](docs/kiva_api_compatibility.md) for coverage.
 
-| Surface | Path | Notes |
+| Interface | Path | Coverage |
 |---|---|---|
-| **Legacy REST v1** (compat) | `/v1/*.json` | Mirrors Kiva's published `api.kivaws.org/v1` — loan search, detail, lenders, journal entries, partners, teams, `my/*` |
-| **Modern GraphQL** (compat) | `/graphql` | Mirrors Kiva's published `api.kiva.org/graphql` — `lend`, `my`, and shop-shaped queries |
-| **OAuth2** (compat) | `/oauth/authorize`, `/oauth/token` | So legacy clients can authenticate unchanged |
-| **Platform v2** (bespoke) | `/api/v2`, `/api/graphql` | A clean redesign of the same domain, API-key authenticated |
-
-The compatibility layer exists so a client written against the real Kiva API can
-be pointed at this server and keep working; it was developed against **KivaLens**
-as the reference third-party consumer. It even serves deterministic placeholder
-borrower images at Kiva's CDN URL shape, so the whole stack runs offline with no
-external calls. Details: [`docs/kiva_api_compatibility.md`](docs/kiva_api_compatibility.md).
+| Legacy REST v1 | `/v1/*.json` | Loan search, details, lenders, journals, partners, teams and `my/*` |
+| Modern GraphQL | `/graphql` | Kiva-style `lend`, `my` and shop queries |
+| OAuth2 | `/oauth/authorize`, `/oauth/token` | Client authorization and token exchange |
+| Platform v2 | `/api/v2`, `/api/graphql` | Kredo REST and GraphQL with API keys |
 
 ## Performance at scale
 
-The generator (below) exists to stress this thing well past demo size. Measured
-on one developer laptop — a production build, Postgres on the same machine,
-**1,100,205 loans / 5,501,015 localized rows / 1,375,081 lendings**:
+The [August benchmark](https://github.com/nuclearspike/kredo/commit/36cbb482ae6ffa3bc6f27c4821bd782d94d7660c)
+used a production build and local PostgreSQL on one laptop. The database
+held **1,100,205 loans**, 5,501,015 localized rows and 1,375,081 contributions.
 
-| Endpoint | Median |
-|---|---|
-| `GET /v1/loans/search.json?per_page=100` (incl. exact total over 1.1M) | **38 ms** |
-| — the same page with the count stubbed out | **11 ms** |
-| `GET /v1/loans/{id}.json` (single loan detail) | **2.7 ms** |
-| `GET /api/v2/loans` (v2 list) | **3.6 ms** |
+| Request | Median time |
+|---|---:|
+| `GET /v1/loans/search.json?per_page=100` with the exact total | 38 ms |
+| Same request without the count, for comparison | 11 ms |
+| `GET /v1/loans/{id}.json` | 2.7 ms |
+| `GET /api/v2/loans` | 3.6 ms |
 
-Three honest notes on that table, because they are the interesting part:
+The legacy API requires an exact count on every page. The first page took
+313 ms before an index supported the default sort. The index cut that to
+78 ms. Two more changes cut the median to 38 ms.
 
-- Most of the legacy endpoint is still **one exact `COUNT`** over 1.1M rows
-  (~27 of the 38 ms), which the Kiva API contract requires in every paged
-  response. Caching or estimating that total would be the next win and has not
-  been done.
-- That count used to take ~68 ms, and neither fix was an index. First, the query
-  asked for `count(id)`. Naming a column forces Postgres onto an index wide
-  enough to carry it — 70 MB here — while `count(*)` needs no columns and can be
-  answered from the 8 MB status index alone. Second, an index-only scan is only
-  allowed on pages the **visibility map** marks all-visible, and a bulk `COPY`
-  leaves that map empty, so every count fell back to reading all 225 MB of heap.
-  `VACUUM` sets the map; the loader now runs it, and the planner picks the
-  index-only scan on its own. Between them: 62 ms → 22 ms on the query, 78 ms →
-  38 ms on the endpoint. Neither is visible in the code without an `EXPLAIN`.
-- These numbers also depend on indexing work done while first measuring them: the
-  default newest-first sort was sequential-scanning all 1.1M rows (313 ms → 78 ms
-  with one index). Assume other query paths still have equivalent traps — the
-  lender dashboard notably does.
+- `count(*)` let PostgreSQL use the 8 MB status index. The old `count(id)`
+  needed a 70 MB index that also contained the ID.
+- The bulk loader now runs `VACUUM` after `COPY`. PostgreSQL can skip page
+  reads when the visibility map marks all rows on a page as visible.
 
----
+The [December work log](IMPLEMENTATION_LOG.md) also records a test with
+677,769 items in the translation queue. The first page took 10,123 ms before
+the query and index changes and 313 ms after them. These figures describe
+specific local runs.
 
 ## Running it
 
-**Requirements:** Elixir 1.19+, PostgreSQL, Node 24+ (for asset builds).
+Use Elixir 1.19, Erlang/OTP 28, PostgreSQL and Node.js 24 for the local demo.
+Keep the development server on localhost. Use a separate demo database and
+synthetic data only.
+
+For a new installation, run these commands from the repository root.
 
 ```bash
 mix setup
-```
-
-That fetches dependencies, creates and migrates the database, seeds a complete
-demo world, and builds assets. Then:
-
-```bash
 mix phx.server
 ```
 
-and open <http://localhost:4100>.
+Open <http://localhost:4100>. The default database connection uses the
+PostgreSQL socket in `/tmp` and the current user. For TCP, set `PGHOST`,
+`PGPORT`, `PGUSER` and `PGPASSWORD` for both commands.
 
-By default the app connects to Postgres over the local `/tmp` unix socket as
-`$USER`. For TCP instead (containers, CI, a managed database), set `PGHOST` —
-`PGPORT`, `PGUSER`, and `PGPASSWORD` are honored too:
-
-```bash
-PGHOST=localhost PGUSER=postgres PGPASSWORD=postgres mix setup
-```
-
-Run the test suite:
-
-```bash
-mix test
-```
+If you already have a demo database, make a backup first. Apply the new
+migrations with `mix ecto.migrate`. A database reset deletes your data.
 
 ### Sign in
 
-`mix setup` seeds four accounts, one per actor. Every password is `password`.
+Choose a demo account on the sign-in page. All four accounts use the public
+password `password`.
 
-| Role | Email | Lands on |
+| Role | Email | First screen |
 |---|---|---|
-| Borrower | `borrower@kredo.test` | `/portal` — her loans in her own language |
+| Borrower | `borrower@kredo.test` | `/portal` with the current loan and payment history |
 | Lender | `lender@kredo.test` | The selected loan or `/loans`. **My impact** opens `/portfolio`. |
-| Partner | `partner@kredo.test` | `/partner` — borrowers, applications, collections |
-| Admin | `admin@kredo.test` | `/admin` — review queues, moderation, audit |
+| Partner | `partner@kredo.test` | `/partner` with applications and payments due |
+| Admin | `admin@kredo.test` | `/admin` with loan and translation reviews |
 
-Switch languages with the globe menu in the header.
+Use the globe menu to change the language. Follow the
+[local walkthrough](docs/DEMO.md#run-the-local-walkthrough) to try each role.
+
+### Tests
+
+Run the application tests with `mix test`. The tests use a separate database
+and disable the real model. The project also provides two local checks.
+
+| Command | What it checks |
+|---|---|
+| `mix precommit` | Compilation with warnings as errors, unused dependencies, code format and tests |
+| `mix test.repayments` | The partner’s browser workflow and control layout at two widths |
+
+The browser check requires Node.js, the `playwright` package and Chromium.
+Set `CHROMIUM_PATH` if you use a separate Chromium executable. The check
+starts a local server and uses an isolated test transaction.
 
 ### Generating fake data at any scale
 
-The seeds give you a hand-built world of 200 rich loans with full five-language
-content. **No bulk data files are committed to this repository** — scale is
-fabricated on demand by a deterministic generator and bulk-loaded with `psql`:
+The default demo includes 200 loans with content in five languages.
+The [data generator](scripts/loan_gen/README.md) uses 208 templates and
+needs no API key. It reads the current database IDs and writes CSV files
+to `scripts/loan_gen/csv/`. Git ignores these files.
+
+The loaders add records to the database. Check the `KREDO_DB` target before
+use. The default is `kiva_dev`. Run the scripts after `mix setup`.
 
 ```bash
-# 250k loans + 50k lenders, with schedules, lendings, updates, notifications
+# Add 250,000 loans and 50,000 lenders with schedules, updates and notifications
 python3 scripts/loan_gen/build_csv.py --loans 250000 --users 50000
 scripts/loan_gen/load.sh
-```
 
-Add a deep historical archive on top (lean: loans and localized text only):
-
-```bash
+# Optionally add one million historical loans with localized text
 python3 scripts/loan_gen/build_1m.py --count 1000000
 scripts/loan_gen/load_1m.sh
 ```
 
-Run these **after** `mix setup` — they read id maxima and slug→id maps from the
-live database so repeated runs never collide. Generation is fully offline: text
-comes from a committed pool of 208 five-language templates, so no API key is
-needed. Output CSVs land in `scripts/loan_gen/csv/` and are gitignored (a 1M-loan
-run weighs about 2.6 GB). `KREDO_DB` overrides the target database.
+### Optional AI assistant
 
-The full pipeline — including optional OpenAI-powered tooling for regenerating
-listing copy and borrower portraits — is documented in
-[`scripts/loan_gen/README.md`](scripts/loan_gen/README.md).
+The assistant uses an offline script unless you configure a model.
+**Ask Mode** queries GraphQL with the current user’s permissions.
+**Command Mode** previews a registered command. The user must confirm the
+change before Kredo executes it.
 
-### Optional: the AI assistant
+| Variable | Purpose |
+|---|---|
+| `KIVA_LLM_ENDPOINT` | Chat completions URL. The local default is `http://127.0.0.1:1234/v1/chat/completions`. |
+| `OPENAI_MODEL` | Model ID. The default is `gpt-4o-mini`. |
+| `OPENAI_API_KEY` | OpenAI credential. Without an explicit endpoint, this selects the OpenAI API. |
+| `LLM_API_TOKEN` or `LLM_API_TOKEN_FILE` | Token or token file for a custom endpoint |
 
-A page-aware, role-aware chat assistant is wired into the app. **Ask Mode**
-answers questions by running role-scoped GraphQL; **Command Mode** previews a
-registered command and executes it only after the actor confirms. With no model
-configured it falls back to a deterministic mock, so nothing here requires an API
-key. To connect a real model, point it at any OpenAI-compatible endpoint:
+## Known limits
 
-| Variable | Meaning | Default |
-|---|---|---|
-| `KIVA_LLM_ENDPOINT` | Chat-completions URL | `http://127.0.0.1:1234/v1/chat/completions` |
-| `OPENAI_MODEL` | Model id | `gpt-4o-mini` |
-| `LLM_API_TOKEN` | Bearer token, if the endpoint wants one | *(none sent)* |
-
----
-
-## ⚠️ What this is not
-
-**This is an experiment, not a working lending platform, and it would need real
-work before it could function as one.** Known gaps, honestly:
-
-- **No real money.** Lending, repayment, disbursal, and currency are all
-  simulated. There is no payment processor, no ledger, no reconciliation, and no
-  accounting of currency-exchange loss.
-- **The assistant has an offline scripted fallback and an optional real-model
-  backend.** The October 2026 walkthrough uses offline mode; no hosted model was
-  called. Command preview/confirmation is separate from model answers. The
-  translator, moderator and blockchain attestations remain demo implementations;
-  the translator uses glossary substitution.
-- **The actor-journey audits identify unfinished workflows.** The August reports
-  in [`docs/storytime/`](docs/storytime/) are historical findings, not a fresh
-  certification of every current screen. The assistant launcher now opens in
-  the October walkthrough; that does not close the other audit findings.
-- **Performance work is unfinished.** See the notes under the table above; the
-  lender dashboard misses its budget at generated scale.
-- **Security and abuse handling are demo-grade.** Weak passwords by design,
-  demo-grade OAuth token handling, no rate limiting.
-- **Not accessibility-audited, not load-tested beyond a single machine, and not
-  deployed anywhere.**
-
-If you are looking for the actual thing this imitates, support real borrowers at
-[kiva.org](https://www.kiva.org).
-
----
+- **Demo funds only.** Kredo has no payment processor, account ledger,
+  bank reconciliation or exchange loss calculation.
+- **Local use only.** Public demo passwords, simplified OAuth and absent
+  rate limits make the development server unsuitable for public access.
+- **Simulated services.** Translation uses glossary substitutions.
+  Moderation and blockchain attestations also use demo implementations.
+- **Partial verification.** The browser checks cover specific workflows.
+  The project lacks a full accessibility audit and multi-machine load tests.
+  The lender dashboard still exceeds its performance target at scale.
 
 ## How it is built
 
-Elixir / Phoenix / LiveView / Ecto / PostgreSQL / Absinthe GraphQL.
+| Directory | What to inspect |
+|---|---|
+| [`lib/kiva/`](lib/kiva/) | Commands, eligibility, loans, translations, notices and audit events |
+| [`lib/kiva_web/`](lib/kiva_web/) | Phoenix LiveView pages, components, GraphQL, REST and authorization |
+| [`priv/repo/`](priv/repo/) | Ecto migrations, demo accounts and loan data |
+| [`test/`](test/) | Domain, API, LiveView and browser tests |
 
-- `lib/kiva/` — domain contexts: `accounts`, `localization`, `content`,
-  `taxonomy`, `partners`, `borrowers`, `lending`, `loan_applications`, `teams`,
-  `portfolio`, `messaging`, `moderation`, `trust`, `permissions`, `commands`,
-  `ai`, `translation`, `provenance`, `audit`.
-- `lib/kiva_web/` — LiveViews, the chat component, the Absinthe schema and
-  authorization middleware, the Kiva-compatibility controllers (`kiva_v1/`,
-  `kiva_graphql/`), and the app shell.
-- `priv/repo/` — migrations, seeds, and the JSON content the demo world is built
-  from.
-- `scripts/loan_gen/` — the scale generator.
-- `docs/` — see below.
+The internal modules retain the names `Kiva.*` and `KivaWeb.*`.
+The [original plans](docs/prd/) also use an earlier project name.
 
-The project was built documentation-first. `docs/fractalflow/` holds living
-system contracts kept in sync with the code, `docs/prd/` is the original planning
-corpus, and [`IMPLEMENTATION_LOG.md`](IMPLEMENTATION_LOG.md) is the build log.
-Those planning documents predate a late rename and still use the original
-working title.
+### Project history
 
-### → [`docs/storytime/`](docs/storytime/) — the actor-journey audits
-
-Probably the most interesting thing in this repository. After the build, Kredo
-was audited **as a set of human journeys** rather than as a set of features —
-one report per role, a synthesis, and a full enumeration of every lender type.
-
-They produced two things. **39 concrete product proposals** — features the
-codebase's own data was already asking for, including whole categories of user
-nobody had modelled. And **18 high-severity gaps** in a codebase with **309
-passing tests**, a clean `--warnings-as-errors` compile, and a prior performance
-pass behind it: eight mechanisms that were declared and never implemented, a
-notification layer that spoke in inverse proportion to what each person had at
-stake, and an unmodelled ending for every one of the five actors.
-
-Finding features is the part people underestimate. Finding what the code only
-*claims* to do is the part that is hard to get any other way.
-
-[`docs/storytime/README.md`](docs/storytime/README.md) explains the method and
-defines its vocabulary for readers new to LSSD; the
-[synthesis](docs/storytime/SYNTHESIS_five_actor_audit_2026-08-12.md) is the
-place to start.
-
-> The internal module namespace is still `Kiva.*` / `KivaWeb.*`. Renaming it
-> would churn every file for no behavioral gain, and the compatibility layer
-> genuinely does model Kiva's API. The product surface is Kredo.
+- [Five role audits](docs/storytime/README.md) and their
+  [synthesis](docs/storytime/SYNTHESIS_five_actor_audit_2026-08-12.md)
+  document the August prototype. The audits proposed 39 improvements.
+- The [portfolio case study](docs/PORTFOLIO.md) and
+  [source release record](docs/RELEASE-READINESS.md) describe the October release.
+- The [implementation log](IMPLEMENTATION_LOG.md) links the December changes
+  to their tests. The public [design contracts](docs/fractalflow/) predate
+  those changes.
 
 ## License
 
