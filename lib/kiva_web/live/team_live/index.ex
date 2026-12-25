@@ -51,19 +51,6 @@ defmodule KivaWeb.TeamLive.Index do
           <div class="stat-title">{gettext("Repaid to you")}</div>
           <div class="stat-value text-2xl">{money(@portfolio.returned_cents, "USD", @locale)}</div>
         </div>
-        <div class="stat">
-          <div class="stat-title">{gettext("Available to relend")}</div>
-          <div class="stat-value text-2xl text-success">
-            {money(@portfolio.available_to_relend_cents, "USD", @locale)}
-          </div>
-          <.link
-            :if={@portfolio.available_to_relend_cents > 0}
-            navigate={~p"/loans"}
-            class="link link-primary text-sm"
-          >
-            {gettext("Relend →")}
-          </.link>
-        </div>
       </div>
 
       <div :if={@lender?} class="mt-6">

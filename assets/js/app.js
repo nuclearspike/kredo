@@ -33,6 +33,16 @@ const Hooks = {
     mounted() {
       this.notify = () => this.pushEvent("page_changed", {page: window.location.pathname})
       window.addEventListener("phx:page-loading-stop", this.notify)
+      this.handleEvent("chat:reveal", ({id}) => {
+        // Scroll just the transcript. Keep the lender's position on the loan page.
+        const panel = this.el.querySelector("#chat-messages")
+        const reply = this.el.querySelector(`#messages-${id}`)
+        if (!panel || !reply) return
+        const bounds = panel.getBoundingClientRect()
+        const message = reply.getBoundingClientRect()
+        if (message.bottom > bounds.bottom) panel.scrollTop += message.bottom - bounds.bottom
+        else if (message.top < bounds.top) panel.scrollTop += message.top - bounds.top
+      })
       this.notify()
     },
     destroyed() {

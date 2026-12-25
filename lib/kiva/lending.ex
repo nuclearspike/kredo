@@ -10,9 +10,12 @@ defmodule Kiva.Lending do
   alias Kiva.Taxonomy
   alias Kiva.Lending.{Loan, LoanLc, RepaymentSchedule, RepaymentScheduleItem}
   alias Kiva.Audit
+  alias Kiva.Lending.LoanCorrection
+  alias Kiva.LoanApplications
   require Logger
 
   @public_statuses ~w(fundraising funded funded_disbursed repaying completed)
+  @repayment_statuses ~w(repaying delinquent funded_disbursed)
 
   @doc """
   Localized loan search. `filters` may include `:sector_id`, `:country_code`,
@@ -27,7 +30,25 @@ defmodule Kiva.Lending do
     |> search_loans(filters[:q], locale)
     |> keyset_before(Kiva.Pagination.decode(filters[:cursor]))
     |> order_by([l], desc: l.inserted_at, desc: l.id)
-    |> limit(^(Kiva.Pagination.page_limit(filters) + 1))
+    |> localized_cards(locale, Kiva.Pagination.page_limit(filters) + 1)
+  end
+
+  @doc "The three newest public loans that can accept one contribution."
+  def featured_loans(locale) do
+    unit = Kiva.Money.lend_unit_cents()
+
+    Loan
+    |> where(
+      [l],
+      l.status == "fundraising" and l.loan_amount_cents - l.funded_amount_cents >= ^unit
+    )
+    |> order_by([l], desc: l.inserted_at, desc: l.id)
+    |> localized_cards(locale, 3)
+  end
+
+  defp localized_cards(query, locale, count) do
+    query
+    |> limit(^count)
     |> preload(
       ^[
         :translations,
@@ -167,7 +188,8 @@ defmodule Kiva.Lending do
   defp status_set("delinquent"), do: ["delinquent"]
   defp status_set("defaulted"), do: ["defaulted"]
   defp status_set("all"), do: @public_statuses ++ ["delinquent", "defaulted"]
-  defp status_set(other) when is_binary(other), do: [other]
+  defp status_set(other) when other in @public_statuses, do: [other]
+  defp status_set(_), do: @public_statuses
 
   @doc "Number of distinct lendings recorded against a loan (social proof)."
   def lender_count(loan_id) do
@@ -371,10 +393,15 @@ defmodule Kiva.Lending do
     )
   end
 
+  defp public_listing(slug) do
+    from l in Loan, where: l.slug == ^slug and l.status in ^status_set("all")
+  end
+
+  def public_loan?(slug), do: Repo.exists?(public_listing(slug))
+
   def get_localized_loan(slug, locale) do
     loan =
-      Loan
-      |> where(slug: ^slug)
+      public_listing(slug)
       |> preload(
         ^[
           :translations,
@@ -394,7 +421,7 @@ defmodule Kiva.Lending do
   def list_loans_for_borrower(borrower_id, locale) do
     Loan
     |> where([l], l.borrower_id == ^borrower_id and l.status != "draft")
-    |> order_by([l], desc: l.inserted_at)
+    |> order_by([l], desc: l.inserted_at, desc: l.id)
     |> preload(
       ^[
         :translations,
@@ -412,7 +439,7 @@ defmodule Kiva.Lending do
   @doc """
   Demo time-machine: advance every active loan one lifecycle step
   (fund → disburse → repay → complete), firing the cross-actor reveals so the
-  whole demo (lender balances, partner dashboard, notifications) visibly moves.
+  whole demo (lender totals, partner dashboard, notifications) visibly moves.
   Returns a frequency map, e.g. %{funded: 1, disbursed: 1, repaid: 2}.
   """
   def advance_demo_time do
@@ -426,17 +453,24 @@ defmodule Kiva.Lending do
 
   defp advance_one(loan) do
     cond do
-      loan.funded_amount_cents < loan.loan_amount_cents ->
+      Loan.fundraising?(loan) and loan.funded_amount_cents < loan.loan_amount_cents ->
         simulate_funding(loan)
-        :funded
 
-      is_nil(loan.disbursed_at) ->
-        record_disbursal(loan.id)
-        :disbursed
+      enters_repayment?(loan) and is_nil(loan.disbursed_at) ->
+        with_locked_loan(loan.id, fn locked ->
+          if enters_repayment?(locked) and is_nil(locked.disbursed_at) do
+            disburse(locked)
+            :disbursed
+          else
+            :none
+          end
+        end)
 
-      next_scheduled?(loan) ->
-        record_repayment(loan.id)
-        :repaid
+      item = next_installment(loan) ->
+        case settle_installment(loan.id, item.id, :demo_clock) do
+          {:ok, _} -> :repaid
+          _ -> :none
+        end
 
       true ->
         :none
@@ -444,32 +478,22 @@ defmodule Kiva.Lending do
   end
 
   defp simulate_funding(loan) do
-    # Same lock as a real lend: this decides the loan's status from what it reads,
-    # and the preloaded struct it was handed may already be stale.
-    Repo.transaction(fn ->
-      locked = Repo.one!(from l in Loan, where: l.id == ^loan.id, lock: "FOR UPDATE")
+    with_locked_loan(loan.id, fn locked ->
+      if Loan.fundraising?(locked) and locked.funded_amount_cents < locked.loan_amount_cents do
+        locked
+        |> Ecto.Changeset.change(
+          funded_amount_cents: locked.loan_amount_cents,
+          status: status_on_full_funding(locked)
+        )
+        |> Repo.update!()
+        |> Kiva.Notifications.loan_changed("loan_funded")
 
-      locked
-      |> Ecto.Changeset.change(
-        funded_amount_cents: locked.loan_amount_cents,
-        status: status_on_full_funding(locked)
-      )
-      |> Repo.update!()
+        :funded
+      else
+        :none
+      end
     end)
-
-    Kiva.Notifications.notify_loan_lenders(
-      loan.id,
-      "loan_funded",
-      "Fully funded! 🎉",
-      "A loan you supported is now fully funded.",
-      "/loans/#{loan.slug}"
-    )
   end
-
-  defp next_scheduled?(%{repayment_schedule: %{items: items}}) when is_list(items),
-    do: Enum.any?(items, &(&1.status == "scheduled"))
-
-  defp next_scheduled?(_), do: false
 
   @doc """
   The status a loan takes when its last dollar is lent.
@@ -558,74 +582,49 @@ defmodule Kiva.Lending do
   Advances `disbursal_status`, stamps `disbursed_at`, and reveals to lenders.
   """
   def record_disbursal(loan_id) do
-    # One transaction with the loan row locked: a second disbursal of the same
-    # loan waits here rather than racing ensure_repayment_schedule/1 into a
-    # duplicate schedule, and a failure anywhere rolls the whole step back
-    # instead of leaving a repaying loan with a half-written schedule.
-    {:ok, {loan, outcome}} =
-      Repo.transaction(fn ->
-        loan = Repo.one!(from l in Loan, where: l.id == ^loan_id, lock: "FOR UPDATE")
+    with_locked_loan(loan_id, fn loan ->
+      if loan.disbursed_at || !enters_repayment?(loan), do: loan, else: disburse(loan)
+    end)
+  end
 
-        if loan.disbursed_at do
-          # Money only leaves once. A repeat call keeps the original disbursal
-          # date and status rather than restamping them, so a retry cannot turn a
-          # direct disbursal into a post-disbursal or re-date a schedule already
-          # anchored to the first one.
-          {loan, :already_disbursed}
-        else
-          # A loan past repayment is not given a fresh set of obligations by a
-          # late disbursal.
-          scheduling =
-            if enters_repayment?(loan), do: ensure_repayment_schedule(loan), else: :closed
+  def record_disbursal(loan_id, actor) do
+    with_locked_loan(loan_id, fn loan ->
+      if can_disburse?(actor, loan),
+        do: {:ok, disburse(loan)},
+        else: {:error, :disbursal_unavailable}
+    end)
+  end
 
-          new_status =
-            case loan.disbursal_status do
-              "direct_disbursal_pending" -> "direct_disbursed"
-              _ -> "post_disbursed"
-            end
+  # The loan lock protects the release date, schedule, audit and notices together.
+  defp disburse(loan) do
+    scheduling = ensure_repayment_schedule(loan)
 
-          loan =
-            loan
-            |> Ecto.Changeset.change(
-              disbursal_status: new_status,
-              status: status_after_disbursal(loan, scheduling),
-              disbursed_at: DateTime.utc_now() |> DateTime.truncate(:second)
-            )
-            |> Repo.update!()
+    status =
+      if loan.disbursal_status == "direct_disbursal_pending",
+        do: "direct_disbursed",
+        else: "post_disbursed"
 
-          {loan, :disbursed}
-        end
-      end)
-
-    # Only a disbursal that actually happened is recorded and revealed — a repeat
-    # call must not tell every lender their money moved a second time.
-    if outcome == :disbursed do
-      Audit.record(%{
-        event_type: "loan.disbursed",
-        target_type: "loan",
-        target_id: to_string(loan_id),
-        summary: "Loan ##{loan_id} disbursed (#{loan.disbursal_status})"
-      })
-
-      Kiva.Notifications.notify_loan_lenders(
-        loan_id,
-        "disbursal",
-        "Your loan reached the borrower 💸",
-        "The funds you helped provide were disbursed.",
-        "/loans/#{loan.slug}"
+    loan =
+      loan
+      |> Ecto.Changeset.change(
+        disbursal_status: status,
+        status: status_after_disbursal(loan, scheduling),
+        disbursed_at: DateTime.utc_now(:second)
       )
-    end
+      |> Repo.update!()
 
+    Audit.record(%{
+      event_type: "loan.disbursed",
+      target_type: "loan",
+      target_id: to_string(loan.id),
+      summary: "Loan ##{loan.id} disbursed (#{loan.disbursal_status})"
+    })
+
+    Kiva.Notifications.loan_changed(loan, "disbursal")
     loan
   end
 
-  @doc """
-  Cheap dashboard aggregates for a partner: loan counts, total funded, and the
-  number of loans with a repayment still due. Computed with SQL aggregates (no
-  row loading or localization) so it stays fast for partners with very large
-  portfolios. The actual due loans live on their own paged page — see
-  `partner_repayments_due/2`.
-  """
+  @doc "Partner loan statistics and the next payment per loan, split by date and currency."
   def partner_overview(partner_id) do
     stats =
       Repo.one(
@@ -638,135 +637,258 @@ defmodule Kiva.Lending do
           }
       )
 
-    Map.put(stats, :repayments_due_count, repayments_due_count(partner_id))
+    collections = collection_summary(next_payments(partner_id), Date.utc_today())
+
+    Map.merge(stats, %{
+      collections: collections,
+      repayments_due_count: collections.today.count + collections.overdue.count
+    })
   end
 
-  defp repayments_due_count(partner_id) do
-    Repo.one(
+  @doc """
+  Page the next outstanding installment of each active loan. Classify *after*
+  choosing that installment, so two missed payments never compete for one receipt.
+  The default :due covers overdue and today for existing callers.
+  """
+  def partner_repayments_due(partner_id, opts \\ %{}) do
+    today = Date.utc_today()
+    q = String.trim(opts[:q] || "")
+    locale = Kiva.Localization.normalize(opts[:locale] || "en")
+    query = search_due(next_payments(partner_id), q, locale)
+    summary = collection_summary(query, today)
+
+    period =
+      case opts[:period] do
+        :auto when summary.today.count == 0 and summary.overdue.count > 0 -> :overdue
+        :auto -> :today
+        p when p in [:today, :overdue, :future] -> p
+        _ -> :due
+      end
+
+    {filtered, total} =
+      case period do
+        :today ->
+          {where(query, [i], i.due_on == ^today), summary.today.count}
+
+        :overdue ->
+          {where(query, [i], i.due_on < ^today), summary.overdue.count}
+
+        :future ->
+          {where(query, [i], i.due_on > ^today), summary.future.count}
+
+        :due ->
+          {where(query, [i], i.due_on <= ^today), summary.today.count + summary.overdue.count}
+      end
+
+    per = max(opts[:per_page] || 25, 1)
+    pages = div(total + per - 1, per)
+    page = (opts[:page] || 1) |> min(pages) |> max(1)
+
+    rows =
+      if total == 0 do
+        []
+      else
+        filtered
+        |> order_by([i], asc: i.due_on, asc: i.loan_id)
+        |> limit(^per)
+        |> offset(^((page - 1) * per))
+        |> Repo.all()
+        |> payment_profiles(partner_id, locale)
+      end
+
+    %{
+      rows: rows,
+      page: page,
+      per_page: per,
+      total: total,
+      pages: pages,
+      q: q,
+      period: period,
+      collections: summary
+    }
+  end
+
+  defp next_payments(partner_id) do
+    first =
       from l in Loan,
         join: s in RepaymentSchedule,
         on: s.loan_id == l.id,
         join: i in RepaymentScheduleItem,
-        on: i.repayment_schedule_id == s.id and i.status == "scheduled",
-        where: l.partner_id == ^partner_id and l.status in ["funded", "repaying"],
-        select: count(l.id, :distinct)
-    ) || 0
+        on: i.repayment_schedule_id == s.id,
+        where:
+          l.partner_id == ^partner_id and l.status in ^@repayment_statuses and
+            i.status == "scheduled",
+        distinct: l.id,
+        order_by: [l.id, i.due_on, i.id],
+        select: %{
+          loan_id: l.id,
+          installment_id: i.id,
+          due_on: i.due_on,
+          amount_cents: i.amount_cents,
+          currency_code: l.currency_code,
+          borrower_id: l.borrower_id
+        }
+
+    from i in subquery(first), as: :payment
   end
 
-  @repayments_per_page 25
+  # Search only the displayed language or its English fallback. Resolve a
+  # single name and title per loan, after the schedule is down to one row.
+  defp search_due(query, "", _locale), do: query
 
-  @doc """
-  One page of a partner's loans that still have a repayment due, ordered by the
-  soonest scheduled installment. Options: `:q` (search borrower name / loan
-  title / slug), `:page` (1-based), `:per_page`, `:locale`. Only the page's rows
-  are loaded and localized, so it stays fast at any portfolio size.
-
-  Returns `%{rows, page, per_page, total, pages, q}`.
-  """
-  def partner_repayments_due(partner_id, opts \\ %{}) do
-    page = max(opts[:page] || 1, 1)
-    per = opts[:per_page] || @repayments_per_page
-    locale = opts[:locale] || "en"
-    q = opts[:q]
-
-    filtered = search_due(due_base(partner_id), q)
-
-    total = Repo.one(from([loan: l] in filtered, select: count(l.id, :distinct))) || 0
-
-    ordered_ids =
-      filtered
-      |> group_by([loan: l], l.id)
-      |> select([loan: l, item: i], %{id: l.id, next_due: min(i.due_on)})
-      |> order_by([item: i], asc: min(i.due_on))
-      |> order_by([loan: l], asc: l.id)
-      |> limit(^per)
-      |> offset(^((page - 1) * per))
-      |> Repo.all()
-      |> Enum.map(& &1.id)
-
-    %{
-      rows: load_due_profiles(ordered_ids, locale),
-      page: page,
-      per_page: per,
-      total: total,
-      pages: ceil_div(total, per),
-      q: q || ""
-    }
-  end
-
-  # Loans (funded/repaying) that still have a scheduled installment. Named
-  # bindings (:loan, :item) let `search_due/2` add joins without breaking refs.
-  defp due_base(partner_id) do
-    from l in Loan,
-      as: :loan,
-      join: s in RepaymentSchedule,
-      on: s.loan_id == l.id,
-      join: i in RepaymentScheduleItem,
-      as: :item,
-      on: i.repayment_schedule_id == s.id and i.status == "scheduled",
-      where: l.partner_id == ^partner_id and l.status in ["funded", "repaying"]
-  end
-
-  defp search_due(query, q) when is_binary(q) and q != "" do
+  defp search_due(query, q, locale) do
     like = "%#{q}%"
+    locales = [locale, "en"]
+    statuses = Resolver.display_statuses()
 
-    from [loan: l] in query,
-      left_join: llc in LoanLc,
-      on: llc.loan_id == l.id,
-      left_join: b in assoc(l, :borrower),
-      left_join: blc in Kiva.Borrowers.BorrowerLc,
-      on: blc.borrower_id == b.id,
+    title =
+      from t in LoanLc,
+        where:
+          t.loan_id == parent_as(:payment).loan_id and t.locale_code in ^locales and
+            t.translation_status in ^statuses,
+        order_by: [desc: t.locale_code == ^locale, desc: t.version],
+        select: %{title: t.title},
+        limit: 1
+
+    name =
+      from t in Kiva.Borrowers.BorrowerLc,
+        where:
+          t.borrower_id == parent_as(:payment).borrower_id and t.locale_code in ^locales and
+            t.translation_status in ^statuses,
+        order_by: [desc: t.locale_code == ^locale, desc: t.version],
+        select: %{name: t.display_name},
+        limit: 1
+
+    from i in query,
+      join: l in Loan,
+      on: l.id == i.loan_id,
+      left_join: b in Kiva.Borrowers.Borrower,
+      on: b.id == i.borrower_id,
+      left_lateral_join: t in subquery(title),
+      on: true,
+      left_lateral_join: n in subquery(name),
+      on: true,
       where:
-        ilike(l.slug, ^like) or ilike(llc.title, ^like) or
-          ilike(blc.display_name, ^like) or ilike(b.public_id, ^like)
+        ilike(l.slug, ^like) or ilike(t.title, ^like) or ilike(n.name, ^like) or
+          ilike(b.public_id, ^like)
   end
 
-  defp search_due(query, _), do: query
-
-  defp load_due_profiles([], _locale), do: []
-
-  defp load_due_profiles(ids, locale) do
-    by_id =
-      Loan
-      |> where([l], l.id in ^ids)
-      |> preload(
-        ^[
-          :translations,
-          [partner: :translations],
-          [sector: :translations],
-          [activity: :translations],
-          [borrower: :translations],
-          [repayment_schedule: :items]
-        ]
+  defp collection_summary(query, today) do
+    groups =
+      Repo.all(
+        from i in query,
+          group_by: [i.currency_code, selected_as(:period)],
+          select: {
+            selected_as(
+              fragment(
+                "CASE WHEN ? < ? THEN 'overdue' WHEN ? = ? THEN 'today' ELSE 'future' END",
+                i.due_on,
+                ^today,
+                i.due_on,
+                ^today
+              ),
+              :period
+            ),
+            i.currency_code,
+            count(),
+            type(sum(i.amount_cents), :integer)
+          }
       )
-      |> Repo.all()
-      |> Enum.map(&localize_profile(&1, locale))
-      |> Map.new(&{&1.loan.id, &1})
 
-    ids |> Enum.map(&Map.get(by_id, &1)) |> Enum.reject(&is_nil/1)
+    empty = %{count: 0, totals: %{}}
+    initial = %{today: empty, overdue: empty, future: empty, date: today}
+    periods = %{"today" => :today, "overdue" => :overdue, "future" => :future}
+
+    Enum.reduce(groups, initial, fn {period, currency, n, cents}, summary ->
+      Map.update!(summary, Map.fetch!(periods, period), fn group ->
+        %{count: group.count + n, totals: Map.put(group.totals, currency, cents)}
+      end)
+    end)
   end
 
-  defp ceil_div(_total, per) when per <= 0, do: 0
-  defp ceil_div(total, per), do: div(total + per - 1, per)
+  defp payment_profiles([], _, _), do: []
+
+  defp payment_profiles(items, partner_id, locale) do
+    ids = Enum.map(items, & &1.loan_id)
+
+    loans =
+      Repo.all(
+        from l in Loan,
+          where:
+            l.partner_id == ^partner_id and l.id in ^ids and l.status in ^@repayment_statuses,
+          preload: [:translations, borrower: :translations, repayment_schedule: :items]
+      )
+      |> Map.new(&{&1.id, &1})
+
+    for item <- items,
+        loan = loans[item.loan_id],
+        next = next_installment(loan),
+        payment_terms(loan, next) == payment_terms(item) do
+      Map.merge(loan_identity(loan, locale), %{
+        loan: loan,
+        next_payment: next,
+        repayment: repayment_progress(loan)
+      })
+    end
+  end
+
+  @doc "The immutable facts the partner reviewed, also checked under the loan lock."
+  def payment_terms(loan, item) do
+    payment_terms(%{
+      loan_id: loan.id,
+      borrower_id: loan.borrower_id,
+      installment_id: item.id,
+      amount_cents: item.amount_cents,
+      currency_code: loan.currency_code,
+      due_on: item.due_on
+    })
+  end
+
+  defp payment_terms(payment) do
+    payment
+    |> Map.update!(:due_on, &Date.to_iso8601/1)
+    |> Map.new(fn {k, v} -> {Atom.to_string(k), v} end)
+  end
+
+  def current_payments(partner_id, ids) do
+    today = Date.utc_today()
+
+    next_payments(partner_id)
+    |> where([i], i.loan_id in ^ids and i.due_on <= ^today)
+    |> Repo.all()
+    |> Map.new(&{&1.loan_id, payment_terms(&1)})
+  end
 
   @doc "Loans awaiting staff review (for the admin queue)."
-  def review_queue(locale) do
-    Loan
-    |> where([l], l.status in ["submitted_to_staff", "staff_review"])
-    |> order_by([l], desc: l.updated_at)
-    |> preload(
-      ^[
+  def review_queue(locale), do: review_page(locale, 1).entries
+
+  defp review_query,
+    do: from(l in Loan, where: l.status in ["submitted_to_staff", "staff_review"])
+
+  def review_page(locale, page) do
+    result = Kiva.ReviewPage.fetch(review_query(), page)
+
+    entries =
+      result.entries
+      |> Repo.preload([
         :translations,
+        :submitted_by,
+        [corrections: :assignee],
         [partner: :translations],
         [sector: :translations],
         [activity: :translations],
         [borrower: :translations]
-      ]
-    )
-    |> Repo.all()
-    |> Enum.map(fn loan ->
-      loan |> localize_card(locale) |> Map.put(:detail, review_detail(loan, locale))
-    end)
+      ])
+      |> Enum.map(fn loan ->
+        src = LoanApplications.source_lc(loan)
+
+        loan
+        |> localize_card(locale)
+        |> Map.put(:title, (src && src.title) || loan.slug)
+        |> Map.put(:detail, review_detail(loan, locale))
+      end)
+
+    %{result | entries: entries}
   end
 
   @doc """
@@ -774,10 +896,12 @@ defmodule Kiva.Lending do
   per-locale translation coverage, and a list of missing fields. Powers the
   expandable review card in AdminLive (so staff approve with eyes open, not blind).
   """
-  def review_detail(%Loan{} = loan, locale) do
-    row = Resolver.resolve_public(loan.translations, locale).row
+  def review_detail(%Loan{} = loan, _locale) do
+    row = LoanApplications.source_lc(loan)
 
     %{
+      source: row,
+      pending: pending_locales(loan),
       story: row && row.borrower_story,
       loan_use: row && row.loan_use,
       risk_summary: row && row.risk_summary_public,
@@ -818,25 +942,24 @@ defmodule Kiva.Lending do
   a translation; its own text is what listing review approves. Returns
   `{:error, :loan_not_found}` for an unknown loan.
   """
-  @reviewed_translation_statuses ~w(approved published)
-
   def untranslated_locales(loan_id) do
-    if Repo.exists?(from l in Loan, where: l.id == ^loan_id) do
-      ready =
-        from(lc in LoanLc,
-          where: lc.loan_id == ^loan_id,
-          select: {lc.locale_code, lc.is_source, lc.translation_status}
-        )
-        |> Repo.all()
-        |> Enum.filter(fn {_code, is_source, status} ->
-          is_source or status in @reviewed_translation_statuses
-        end)
-        |> MapSet.new(fn {code, _, _} -> code end)
-
-      Enum.reject(Kiva.Localization.supported_locales(), &MapSet.member?(ready, &1))
-    else
-      {:error, :loan_not_found}
+    case Repo.get(Loan, loan_id) |> Repo.preload(:translations) do
+      nil -> {:error, :loan_not_found}
+      loan -> pending_locales(loan)
     end
+  end
+
+  def pending_locales(loan) do
+    src = LoanApplications.source_lc(loan)
+
+    Enum.reject(Kiva.Localization.supported_locales(), fn code ->
+      Enum.any?(loan.translations, fn row ->
+        row.locale_code == code and
+          (row == src or
+             (row.translation_status in ~w(approved published) and
+                LoanApplications.current_translation?(row, src)))
+      end)
+    end)
   end
 
   @doc """
@@ -849,11 +972,16 @@ defmodule Kiva.Lending do
   it.
   """
   def approve_listing(loan_id, actor \\ nil) do
-    case untranslated_locales(loan_id) do
-      [] -> publish_reviewed_listing(loan_id, actor)
-      {:error, reason} -> {:error, reason}
-      pending -> {:error, {:translations_pending, pending}}
-    end
+    with_locked_loan(loan_id, fn loan ->
+      if loan.status in ["submitted_to_staff", "staff_review"] do
+        case untranslated_locales(loan_id) do
+          [] -> publish_reviewed_listing(loan_id, actor)
+          pending -> {:error, {:translations_pending, pending}}
+        end
+      else
+        {:error, :not_submitted_for_review}
+      end
+    end)
   end
 
   defp publish_reviewed_listing(loan_id, actor) do
@@ -901,104 +1029,180 @@ defmodule Kiva.Lending do
       "/loans/#{loan.slug}"
     )
 
+    Kiva.Notifications.application_update(loan, "loan_approved")
     {:ok, loan}
   end
 
-  def request_changes(loan_id, reason \\ nil) do
-    loan = Repo.get!(Loan, loan_id)
+  def request_changes(loan_id, reason, actor \\ nil) do
+    loan = Repo.get!(Loan, loan_id) |> Repo.preload(:translations)
 
-    loan =
-      loan
-      |> Ecto.Changeset.change(status: "changes_requested", changes_requested_reason: reason)
-      |> Repo.update!()
+    with %{} = owner <- LoanCorrection.partner_for(loan) do
+      LoanCorrection.record(loan, actor && actor.id, owner.id, reason)
 
-    Audit.record(%{
-      event_type: "loan.changes_requested",
-      target_type: "loan",
-      target_id: to_string(loan_id),
-      summary: "Changes requested on loan ##{loan_id}",
-      metadata: %{reason: reason}
-    })
+      updated =
+        loan
+        |> Ecto.Changeset.change(
+          status: "changes_requested",
+          changes_requested_reason: String.trim(reason),
+          submitted_by_id: owner.id
+        )
+        |> Repo.update!()
 
-    # Reveal to the partner: what to fix, and how to resume.
-    Kiva.Notifications.notify_partner(
-      loan,
-      "changes_requested",
-      "Changes requested on your loan",
-      reason || "Staff requested changes before this loan can be published.",
-      "/partner"
-    )
+      Audit.record(%{
+        event_type: "loan.changes_requested",
+        target_type: "loan",
+        target_id: to_string(loan_id),
+        summary: "Changes requested on loan ##{loan_id}",
+        metadata: %{assignee_id: owner.id, review_round: loan.review_round}
+      })
 
-    loan
+      Kiva.Notifications.partner_request(updated, owner)
+
+      Kiva.Notifications.application_update(updated, "application_changes")
+      {:ok, updated}
+    else
+      nil -> {:error, :no_partner}
+    end
   end
 
   @doc "Count of loans awaiting staff review (powers the staff GraphQL field)."
-  def review_queue_count do
-    Repo.aggregate(
-      from(l in Loan, where: l.status in ["submitted_to_staff", "staff_review", "under_review"]),
-      :count
-    )
-  end
+  def review_queue_count, do: Repo.aggregate(review_query(), :count)
 
   def funded_percent(%Loan{loan_amount_cents: 0}), do: 0
 
   def funded_percent(%Loan{loan_amount_cents: amt, funded_amount_cents: funded}) do
-    min(100, round(funded / amt * 100))
+    if funded >= amt, do: 100, else: min(99, round(funded / amt * 100))
   end
 
-  # --- Repayment loop (closes lender → fund → repay → relend) ---------
+  @doc "Serialize decisions on a loan. Always take the loan lock before a basket row lock."
+  def with_locked_loan(loan_id, fun) do
+    {:ok, result} =
+      Repo.transaction(fn ->
+        case Repo.one(from l in Loan, where: l.id == ^loan_id, lock: "FOR UPDATE") do
+          nil -> {:error, :loan_not_found}
+          loan -> fun.(loan)
+        end
+      end)
 
-  @doc """
-  Record the next scheduled repayment on a loan (a partner/staff action — the
-  partner remits what the borrower repaid). Advances the schedule and, when the
-  last item is paid, marks the loan `completed`.
-  """
-  def record_repayment(loan_id) do
-    loan = Repo.get!(Loan, loan_id) |> Repo.preload(repayment_schedule: :items)
-    schedule = loan.repayment_schedule
+    result
+  end
 
-    next_item =
-      schedule &&
-        schedule.items
-        |> Enum.sort_by(& &1.due_on, Date)
-        |> Enum.find(&(&1.status == "scheduled"))
+  def manages_loan?(%{role: role}, _) when role in ~w(staff admin), do: true
+
+  def manages_loan?(%{role: "partner", managed_partner_id: id}, %{partner_id: id})
+      when not is_nil(id), do: true
+
+  def manages_loan?(_, _), do: false
+
+  def can_disburse?(actor, loan) do
+    manages_loan?(actor, loan) and is_nil(loan.disbursed_at) and enters_repayment?(loan)
+  end
+
+  def repayment_active?(loan), do: loan.status in @repayment_statuses
+
+  @doc "Only an active loan has a next payment. Schedule items preload in due date and ID order."
+  def next_installment(%Loan{status: status, repayment_schedule: %{items: items}})
+      when status in @repayment_statuses and is_list(items),
+      do: Enum.find(items, &(&1.status == "scheduled"))
+
+  def next_installment(_), do: nil
+
+  def due?(%{due_on: %Date{} = due}), do: Date.compare(due, Date.utc_today()) != :gt
+  def due?(_), do: false
+
+  def check_repayment(loan, actor, installment_id) do
+    item = next_installment(loan)
 
     cond do
-      is_nil(schedule) ->
-        {:error, :no_schedule}
+      not manages_loan?(actor, loan) ->
+        {:error, :wrong_partner}
 
-      is_nil(next_item) ->
-        {:error, :fully_repaid}
+      not due?(item) ->
+        {:error, :no_repayment_due}
+
+      installment_id not in [item.id, Integer.to_string(item.id)] ->
+        {:error, :installment_changed}
 
       true ->
-        item =
-          next_item
-          |> Ecto.Changeset.change(status: "paid", paid_on: Date.utc_today())
-          |> Repo.update!()
-
-        if Enum.count(schedule.items, &(&1.status == "scheduled")) - 1 <= 0 do
-          loan |> Ecto.Changeset.change(status: "completed") |> Repo.update!()
-        end
-
-        Audit.record(%{
-          event_type: "loan.repayment_recorded",
-          target_type: "loan",
-          target_id: to_string(loan_id),
-          summary: "Repayment of #{item.amount_cents} cents recorded on loan ##{loan_id}",
-          metadata: %{amount_cents: item.amount_cents}
-        })
-
-        # Reveal: tell every lender of this loan their balance grew.
-        Kiva.Notifications.notify_loan_lenders(
-          loan_id,
-          "repayment",
-          "Repayment received",
-          "A loan you supported received a repayment — your balance to relend grew.",
-          "/portfolio"
-        )
-
-        {:ok, item}
+        :ok
     end
+  end
+
+  @doc "Advance a demo schedule by one step, including a future installment. Manual actions require its ID and due date."
+  def record_repayment(loan_id) do
+    loan = Repo.get!(Loan, loan_id) |> Repo.preload(repayment_schedule: :items)
+
+    case next_installment(loan) do
+      nil when is_nil(loan.repayment_schedule) -> {:error, :no_schedule}
+      nil when loan.status == "completed" -> {:error, :fully_repaid}
+      nil -> {:error, :no_repayment_due}
+      item -> settle_installment(loan.id, item.id, :demo_clock)
+    end
+  end
+
+  def record_repayment(loan_id, installment_id, %Kiva.Accounts.User{} = actor, expected \\ nil),
+    do: settle_installment(loan_id, installment_id, actor, expected)
+
+  defp settle_installment(loan_id, installment_id, actor, expected \\ nil) do
+    with_locked_loan(loan_id, fn loan ->
+      loan = Repo.preload(loan, repayment_schedule: :items)
+      item = next_installment(loan)
+
+      # A stale tab must never pay the following installment, even if both are overdue.
+      cond do
+        is_nil(item) ->
+          {:error, :no_repayment_due}
+
+        actor == :demo_clock and item.id != installment_id ->
+          {:error, :installment_changed}
+
+        actor == :demo_clock ->
+          pay(loan, item)
+
+        not is_nil(expected) and payment_terms(loan, item) != expected ->
+          {:error, :installment_changed}
+
+        true ->
+          with :ok <- check_repayment(loan, actor, installment_id), do: pay(loan, item)
+      end
+    end)
+  end
+
+  defp pay(loan, item) do
+    paid_before = loan_repaid_cents(loan)
+
+    item =
+      item
+      |> Ecto.Changeset.change(status: "paid", paid_on: Date.utc_today())
+      |> Repo.update!()
+
+    completed =
+      Enum.all?(loan.repayment_schedule.items, &(&1.id == item.id or &1.status == "paid"))
+
+    if completed do
+      loan |> Ecto.Changeset.change(status: "completed") |> Repo.update!()
+    end
+
+    Audit.record(%{
+      event_type: "loan.repayment_recorded",
+      target_type: "loan",
+      target_id: to_string(loan.id),
+      summary: "Repayment of #{item.amount_cents} cents recorded on loan ##{loan.id}",
+      metadata: %{amount_cents: item.amount_cents, installment_id: item.id, completed: completed}
+    })
+
+    Kiva.Notifications.loan_changed(
+      loan,
+      "repayment",
+      %{
+        installment_id: item.id,
+        amount_cents: item.amount_cents,
+        completed: completed
+      },
+      paid_before
+    )
+
+    {:ok, item}
   end
 
   @doc "Total repaid cents for a loan (sum of paid schedule items)."
@@ -1031,6 +1235,11 @@ defmodule Kiva.Lending do
   end
 
   def repayment_progress(_), do: %{paid_count: 0, total_count: 0, paid_cents: 0, total_cents: 0}
+
+  @doc "Keep historical payments visible even if a legacy loan still accepts contributions."
+  def show_repayments?(loan, %{total_count: count, paid_count: paid}) do
+    count > 0 and (paid > 0 or repayment_active?(loan) or loan.status == "completed")
+  end
 
   defp filter_sector(q, nil), do: q
   defp filter_sector(q, ""), do: q
@@ -1074,8 +1283,20 @@ defmodule Kiva.Lending do
       repayment_summary: card.lc && card.lc.repayment_summary,
       risk_summary_public: card.lc && card.lc.risk_summary_public,
       schedule: loan.repayment_schedule,
+      next_payment: next_installment(loan),
       repayment: repayment_progress(loan)
     })
+  end
+
+  def loan_identity(%Loan{} = loan, locale) do
+    resolved = Resolver.resolve_public(loan.translations, locale)
+
+    %{
+      title: (resolved.row && resolved.row.title) || loan.slug,
+      borrower_name: borrower_name(loan.borrower, locale),
+      fallback_used: resolved.fallback_used,
+      resolved_locale: resolved.locale
+    }
   end
 
   defp borrower_name(%{translations: trs}, locale) when is_list(trs) do

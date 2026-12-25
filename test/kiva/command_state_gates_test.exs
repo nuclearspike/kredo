@@ -22,7 +22,12 @@ defmodule Kiva.CommandStateGatesTest do
 
   describe "the target has to exist" do
     test "a stale loan id is refused rather than crashing the handler" do
-      params = %{"loan_id" => "0", "body" => "hi", "source_locale_code" => "en"}
+      params = %{
+        "loan_id" => "0",
+        "installment_id" => "1",
+        "body" => "hi",
+        "source_locale_code" => "en"
+      }
 
       for {command, role} <- [
             {"record_repayment", "staff"},

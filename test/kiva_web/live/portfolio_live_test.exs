@@ -6,12 +6,13 @@ defmodule KivaWeb.PortfolioLiveTest do
   alias Kiva.{Portfolio, Accounts, Lending}
 
   setup do
-    loan = loan_fixture().loan
+    loan = loan_fixture(%{funded_amount_cents: 97_500}).loan
 
     {:ok, lender} =
       Accounts.register_user(%{email: "plr@kredo.test", password: "password", role: "lender"})
 
     Portfolio.lend(lender, loan.id, 2500)
+    Lending.record_disbursal(loan.id)
     Lending.record_repayment(loan.id)
     %{lender: lender, loan: loan}
   end
@@ -53,7 +54,7 @@ defmodule KivaWeb.PortfolioLiveTest do
   end
 
   test "the repayment chart renders for a repaying loan", %{conn: conn, lender: lender} do
-    %{loan: repaying} = loan_fixture(%{funded_amount_cents: 100_000})
+    %{loan: repaying} = loan_fixture(%{funded_amount_cents: 90_000})
     Portfolio.lend(lender, repaying.id, 10_000)
     {:ok, _} = repaying |> Ecto.Changeset.change(status: "repaying") |> Kiva.Repo.update()
 

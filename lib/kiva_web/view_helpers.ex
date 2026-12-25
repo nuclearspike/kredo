@@ -94,8 +94,11 @@ defmodule KivaWeb.ViewHelpers do
   defp pad2(n), do: n |> Integer.to_string() |> String.pad_leading(2, "0")
 
   @doc "Locale-aware short date, e.g. \"Jun 12, 2026\" / \"12 jun 2026\"."
-  def fmt_date(%DateTime{} = dt, locale),
-    do: "#{month_abbr(dt.month, locale)} #{dt.day}, #{dt.year}"
+  def fmt_date(%DateTime{} = dt, locale), do: fmt_date(DateTime.to_date(dt), locale)
+
+  def fmt_date(%Date{} = dt, "en"), do: "#{month_abbr(dt.month, "en")} #{dt.day}, #{dt.year}"
+  def fmt_date(%Date{} = dt, "de"), do: "#{dt.day}. #{month_abbr(dt.month, "de")} #{dt.year}"
+  def fmt_date(%Date{} = dt, locale), do: "#{dt.day} #{month_abbr(dt.month, locale)} #{dt.year}"
 
   def fmt_date(_, _), do: ""
 
@@ -152,6 +155,11 @@ defmodule KivaWeb.ViewHelpers do
   def loan_status_label("delinquent"), do: tr("Behind on payments")
   def loan_status_label("defaulted"), do: tr("Defaulted")
   def loan_status_label("draft"), do: tr("Draft")
+  def loan_status_label("changes_requested"), do: tr("Change requested")
+
+  def loan_status_label(s) when s in ["submitted_to_staff", "staff_review"],
+    do: tr("Staff review")
+
   def loan_status_label(s), do: status_label(s)
 
   @doc "DaisyUI tint classes for a loan-status badge."
@@ -164,6 +172,18 @@ defmodule KivaWeb.ViewHelpers do
   def loan_status_color("defaulted"), do: "bg-error/15 text-error"
   def loan_status_color(_), do: "bg-base-200 text-base-content/70"
 
+  def repayment_result(socket, {:ok, _}) do
+    Phoenix.LiveView.put_flash(socket, :info, tr("Payment recorded."))
+  end
+
+  def repayment_result(socket, {:error, _}) do
+    Phoenix.LiveView.put_flash(
+      socket,
+      :error,
+      tr("No payment recorded. Check the current schedule.")
+    )
+  end
+
   @doc "Localized notification title, derived from the notification type (language-neutral storage)."
   def notif_title(%{type: type} = n) do
     case type do
@@ -174,6 +194,9 @@ defmodule KivaWeb.ViewHelpers do
       "borrower_update" -> tr("Update on a loan you supported")
       "loan_approved" -> tr("Your loan is live! 🎉")
       "changes_requested" -> tr("Changes requested on your loan")
+      "changes_addressed" -> tr("Revision sent for review.")
+      "application_submitted" -> tr("Staff review")
+      "application_changes" -> tr("Change requested")
       _ -> tr(Map.get(n, :title))
     end
   end
@@ -188,7 +211,7 @@ defmodule KivaWeb.ViewHelpers do
         tr("The funds you helped provide were disbursed.")
 
       "repayment" ->
-        tr("A loan you supported received a repayment — your balance to relend grew.")
+        tr("A borrower made a repayment.")
 
       "loan_approved" ->
         tr("Your loan was approved and is now fundraising.")

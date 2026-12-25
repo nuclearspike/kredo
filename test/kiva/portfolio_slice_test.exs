@@ -17,7 +17,7 @@ defmodule Kiva.PortfolioSliceTest do
       loan_fixture(
         attrs
         |> Map.delete(:status)
-        |> Map.put_new(:funded_amount_cents, 100_000)
+        |> Map.put_new(:funded_amount_cents, 100_000 - Enum.sum(List.wrap(amounts)))
       )
 
     Enum.each(List.wrap(amounts), &Portfolio.lend(user, fx.loan.id, &1))

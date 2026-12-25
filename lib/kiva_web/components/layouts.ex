@@ -12,68 +12,72 @@ defmodule KivaWeb.Layouts do
   attr :locale, :string, default: "en"
   attr :live_chat, :boolean, default: false, doc: "render the live chat (LiveView pages only)"
   attr :page, :string, default: nil, doc: "page label for chat context"
+  attr :login_path, :string, default: "/login"
+  attr :unread, :integer, default: nil
   slot :inner_block, required: true
 
   def app(assigns) do
     ~H"""
-    <header class="navbar sticky top-0 z-40 bg-base-100/85 backdrop-blur border-b border-base-300 px-4 sm:px-6 lg:px-8">
+    <header class="navbar sticky top-0 z-40 bg-base-100/85 backdrop-blur border-b border-base-300 px-2 sm:px-6 lg:px-8">
       <div class="flex-1">
-        <a href={~p"/"} class="flex items-center gap-2">
-          <img src={~p"/images/logo.svg"} width="30" />
-          <span class="font-display text-xl font-semibold text-secondary">
+        <a href={~p"/"} class="flex items-center gap-2" aria-label="Kredo">
+          <img src={~p"/images/logo.svg"} width="30" alt="" />
+          <span class="font-display text-xl font-semibold text-secondary max-sm:sr-only">
             Kre<span class="text-primary">do</span>
           </span>
         </a>
       </div>
-      <div class="flex-none flex items-center gap-1">
-        <.link navigate={~p"/loans"} class="btn btn-ghost btn-sm hidden sm:inline-flex">
-          {gettext("Loans")}
-        </.link>
-        <.link navigate={~p"/teams"} class="btn btn-ghost btn-sm hidden sm:inline-flex">
-          {gettext("Teams")}
-        </.link>
-        <.link
-          :if={@current_user && @current_user.role == "lender"}
-          navigate={~p"/portfolio"}
-          class="btn btn-ghost btn-sm hidden sm:inline-flex"
-        >
-          {gettext("My impact")}
-        </.link>
+      <div class="header-actions flex min-w-0 items-center gap-1">
+        <nav aria-label={gettext("Explore")} class="main-links hidden lg:flex">
+          <.main_links current_user={@current_user} />
+        </nav>
+        <div id="mobile-navigation" class="dropdown dropdown-end lg:hidden">
+          <button type="button" aria-label={gettext("Explore")} class="header-button">
+            <.icon name="hero-bars-3" class="size-5" />
+          </button>
+          <nav
+            aria-label={gettext("Explore")}
+            class="main-links dropdown-content rounded-xl z-10 w-44 bg-base-100 p-2 shadow-lg border border-base-200"
+          >
+            <.main_links current_user={@current_user} />
+          </nav>
+        </div>
         <.link
           :if={@current_user && @current_user.role == "lender"}
           navigate={~p"/basket"}
-          class="btn btn-ghost btn-sm"
+          aria-label={gettext("Basket")}
+          class="header-button"
         >
           <.icon name="hero-shopping-cart" class="size-4" />
         </.link>
         <.link
           :if={@current_user && @current_user.role in ["lender", "partner"]}
           navigate={~p"/notifications"}
-          class="btn btn-ghost btn-sm relative"
+          aria-label={gettext("Notifications")}
+          class="header-button relative"
         >
+          <% count = @unread || Kiva.Notifications.unread_count(@current_user.id) %>
           <.icon name="hero-bell" class="size-4" />
           <span
-            :if={Kiva.Notifications.unread_count(@current_user.id) > 0}
+            :if={count > 0}
+            id="unread-count"
             class="badge badge-primary badge-xs absolute -top-1 -right-1"
           >
-            {Kiva.Notifications.unread_count(@current_user.id)}
+            {count}
           </span>
-        </.link>
-        <.link navigate={~p"/faq"} class="btn btn-ghost btn-sm hidden sm:inline-flex">
-          {gettext("Help & FAQ")}
-        </.link>
-        <.link
-          :if={@current_user && @current_user.developer_enabled}
-          navigate={~p"/developer"}
-          class="btn btn-ghost btn-sm hidden sm:inline-flex"
-        >
-          {gettext("Developers")}
         </.link>
 
         <.language_dropdown locale={@locale} />
 
         <div :if={@current_user} class="dropdown dropdown-end">
-          <div tabindex="0" role="button" class="btn btn-ghost btn-sm gap-1.5">
+          <button
+            id="account-menu"
+            type="button"
+            class="header-button gap-1.5"
+            aria-label={
+              gettext("Account for %{name}", name: @current_user.display_name || @current_user.email)
+            }
+          >
             <img
               :if={@current_user.avatar_url}
               src={@current_user.avatar_url}
@@ -81,8 +85,10 @@ defmodule KivaWeb.Layouts do
               class="size-6 rounded-full object-cover"
             />
             <.icon :if={!@current_user.avatar_url} name="hero-user-circle" class="size-5" />
-            <span class="hidden sm:inline">{@current_user.display_name || @current_user.email}</span>
-          </div>
+            <span class="hidden max-w-32 truncate md:inline">
+              {@current_user.display_name || @current_user.email}
+            </span>
+          </button>
           <ul
             tabindex="0"
             class="dropdown-content menu bg-base-100 rounded-box z-10 w-56 p-2 shadow border border-base-200"
@@ -96,7 +102,12 @@ defmodule KivaWeb.Layouts do
             </li>
           </ul>
         </div>
-        <.link :if={!@current_user} href={~p"/login"} class="btn btn-primary btn-sm">
+        <.link
+          :if={!@current_user && @page != "login"}
+          id="header-sign-in"
+          href={@login_path}
+          class="header-button bg-secondary text-secondary-content hover:brightness-110"
+        >
           {gettext("Sign in")}
         </.link>
       </div>
@@ -154,15 +165,36 @@ defmodule KivaWeb.Layouts do
     """
   end
 
+  attr :current_user, :map, required: true
+
+  defp main_links(assigns) do
+    ~H"""
+    <.link navigate={~p"/loans"}>{gettext("Loans")}</.link>
+    <.link navigate={~p"/teams"}>{gettext("Teams")}</.link>
+    <.link :if={@current_user && @current_user.role == "lender"} navigate={~p"/portfolio"}>
+      {gettext("My impact")}
+    </.link>
+    <.link navigate={~p"/faq"}>{gettext("Help & FAQ")}</.link>
+    <.link :if={@current_user && @current_user.developer_enabled} navigate={~p"/developer"}>
+      {gettext("Developers")}
+    </.link>
+    """
+  end
+
   attr :locale, :string, required: true
 
   def language_dropdown(assigns) do
     ~H"""
     <div class="dropdown dropdown-end">
-      <div tabindex="0" role="button" class="btn btn-ghost btn-sm gap-1" title={gettext("Language")}>
+      <button
+        type="button"
+        id="language-menu"
+        class="header-button gap-1"
+        aria-label={gettext("Language")}
+      >
         <.icon name="hero-globe-alt" class="size-5" />
         <span class="hidden sm:inline">{locale_flag(@locale)} {String.upcase(@locale)}</span>
-      </div>
+      </button>
       <ul
         tabindex="0"
         class="dropdown-content menu bg-base-100 rounded-box z-10 w-48 p-2 shadow border border-base-200"

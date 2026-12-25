@@ -8,8 +8,10 @@ defmodule KivaWeb.PartnerLive do
 
   alias Kiva.{Commands, LoanApplications, Taxonomy}
   alias Kiva.Localization.Resolver
+  import KivaWeb.ApplicationComponents
+  import KivaWeb.CollectionComponents
 
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
     socket =
       socket
       |> assign(
@@ -17,7 +19,6 @@ defmodule KivaWeb.PartnerLive do
         partner_id: socket.assigns.current_user.managed_partner_id,
         mode: :list,
         draft: nil,
-        src: nil,
         suggestions: %{},
         b_cursor: nil,
         b_stack: [],
@@ -25,6 +26,7 @@ defmodule KivaWeb.PartnerLive do
       )
       |> load_lists()
 
+    socket = if params["draft"], do: open_draft(socket, params["draft"]), else: socket
     {:ok, socket}
   end
 
@@ -42,13 +44,20 @@ defmodule KivaWeb.PartnerLive do
         do: Kiva.Pagination.encode({List.last(bpage).inserted_at, List.last(bpage).id}),
         else: nil
 
-    assign(socket,
+    {drafts, active} =
+      ((pid && LoanApplications.list_partner_drafts(pid)) || [])
+      |> Enum.split_with(&(&1.status == "draft"))
+
+    socket
+    |> stream(:active, active, reset: true)
+    |> stream(:drafts, drafts, reset: true)
+    |> assign(
       borrowers: bpage,
       b_next: bnext,
-      drafts: (pid && LoanApplications.list_partner_drafts(pid)) || [],
+      has_drafts: drafts != [],
+      has_applications: active != [],
       overview: (pid && Kiva.Lending.partner_overview(pid)) || nil,
-      sectors: Taxonomy.list_sectors(socket.assigns.locale),
-      activities: Taxonomy.list_activities(socket.assigns.locale)
+      sectors: Taxonomy.list_sectors(socket.assigns.locale)
     )
   end
 
@@ -93,75 +102,127 @@ defmodule KivaWeb.PartnerLive do
   end
 
   def handle_event("edit_draft", %{"id" => id}, socket),
-    do: {:noreply, open_draft(socket, String.to_integer(id))}
+    do: {:noreply, open_draft(socket, id)}
 
   def handle_event("back", _, socket),
     do: {:noreply, socket |> assign(mode: :list, draft: nil) |> load_lists()}
 
-  def handle_event("save_draft", params, socket) do
-    p = Map.put(params, "loan_draft_id", socket.assigns.draft.id)
+  def handle_event("draft_changed", %{"draft" => fields}, socket) do
+    {:noreply, assign(socket, form: to_form(fields, as: :draft), invalid: [])}
+  end
 
-    case Commands.execute("save_loan_draft", socket.assigns.current_user, p) do
+  def handle_event("save_draft", %{"draft" => fields} = params, socket) do
+    draft = socket.assigns.draft
+    request = %{"loan_draft_id" => draft.id, "review_round" => draft.review_round}
+    actor = socket.assigns.current_user
+    save_only = params["intent"] == "save"
+
+    case Commands.execute("save_loan_draft", actor, Map.merge(fields, request)) do
+      {:ok, _} when save_only ->
+        {:noreply, socket |> put_flash(:info, gettext("Draft saved.")) |> open_draft(draft.id)}
+
       {:ok, _} ->
-        {:noreply,
-         socket
-         |> put_flash(:info, gettext("Draft saved."))
-         |> open_draft(socket.assigns.draft.id)}
+        case Commands.execute("submit_loan_for_review", actor, request) do
+          {:ok, _} ->
+            {:noreply,
+             socket
+             |> assign(mode: :list, draft: nil)
+             |> load_lists()
+             |> put_flash(
+               :info,
+               gettext(
+                 "Staff must approve the application and all translations. You can leave this page."
+               )
+             )}
 
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, inspect(reason))}
+          {:error, {:ineligible, "draft_complete", _}} ->
+            saved = LoanApplications.get_draft(draft.id)
+            {:noreply, invalid(socket, fields, LoanApplications.missing_fields(saved))}
+
+          {:error, _} ->
+            {:noreply, unavailable(socket)}
+        end
+
+      {:error, %Ecto.Changeset{errors: errors}} ->
+        keys =
+          for {key, _} <- errors do
+            case key do
+              :loan_amount_cents -> :amount
+              :repayment_term_months -> :term
+              k when k in [:sector_id, :source_locale_code, :borrower_id] -> k
+              _ -> :title
+            end
+          end
+
+        {:noreply, invalid(socket, fields, Enum.uniq(keys))}
+
+      {:error, _} ->
+        {:noreply, unavailable(socket)}
     end
   end
 
   def handle_event("use_prior_terms", _, socket) do
     s = socket.assigns.suggestions
 
-    Commands.execute("save_loan_draft", socket.assigns.current_user, %{
-      "loan_draft_id" => socket.assigns.draft.id,
-      "loan_amount_cents" => s[:prior_amount_cents],
-      "term" => s[:prior_term_months]
-    })
+    values =
+      Map.merge(
+        socket.assigns.form.params,
+        %{"amount" => div(s.prior_amount_cents, 100), "term" => s.prior_term_months}
+      )
 
-    {:noreply,
-     socket
-     |> put_flash(:info, gettext("Applied prior terms."))
-     |> open_draft(socket.assigns.draft.id)}
+    {:noreply, assign(socket, form: to_form(values, as: :draft), invalid: [])}
   end
 
-  def handle_event("submit_review", _, socket) do
-    case Commands.execute("submit_loan_for_review", socket.assigns.current_user, %{
-           "loan_draft_id" => socket.assigns.draft.id
-         }) do
-      {:ok, _} ->
-        {:noreply,
-         socket
-         |> put_flash(:info, gettext("Submitted for staff review. Translation jobs queued."))
-         |> assign(mode: :list, draft: nil)
-         |> load_lists()}
+  defp invalid(socket, fields, missing) do
+    socket
+    |> assign(form: to_form(fields, as: :draft), invalid: missing)
+    |> put_flash(
+      :error,
+      gettext("Not ready to submit") <> " · " <> Enum.map_join(missing, ", ", &field_label/1)
+    )
+  end
 
-      {:error, {:ineligible, check, _}} ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           gettext("Not ready to submit") <>
-             ": #{check}. " <> gettext("Complete all required fields.")
-         )}
+  defp unavailable(socket),
+    do: put_flash(socket, :error, gettext("This draft is no longer available for edits."))
 
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, inspect(reason))}
+  defp open_draft(socket, id) do
+    with {:ok, n} when is_integer(n) <- Ecto.Type.cast(:id, id),
+         draft = LoanApplications.get_draft(n),
+         true <- LoanApplications.editable?(draft, socket.assigns.current_user) do
+      src = LoanApplications.source_lc(draft)
+
+      suggestions =
+        if draft.borrower, do: LoanApplications.reuse_suggestions(draft.borrower), else: %{}
+
+      fields =
+        Map.new(LoanApplications.text_fields(), fn key ->
+          value = src && Map.fetch!(src, key)
+
+          {to_string(key),
+           if(key != :risk_summary_public or !LoanApplications.placeholder?(value), do: value)}
+        end)
+
+      values =
+        Map.merge(fields, %{
+          "amount" => if(draft.loan_amount_cents > 0, do: div(draft.loan_amount_cents, 100)),
+          "term" => draft.repayment_term_months,
+          "sector_id" => draft.sector_id,
+          "source_locale_code" => draft.source_locale_code
+        })
+
+      assign(socket,
+        mode: :draft,
+        draft: draft,
+        invalid: [],
+        suggestions: suggestions,
+        form: to_form(values, as: :draft)
+      )
+    else
+      _ -> unavailable(socket)
     end
   end
 
-  defp open_draft(socket, id) do
-    draft = LoanApplications.get_draft(id)
-    src = draft && Enum.find(draft.translations, & &1.is_source)
-
-    suggestions =
-      (draft && draft.borrower && LoanApplications.reuse_suggestions(draft.borrower)) || %{}
-
-    assign(socket, mode: :draft, draft: draft, src: src, suggestions: suggestions) |> load_lists()
-  end
+  defp borrower_name(nil, _), do: gettext("Loan application")
 
   defp borrower_name(b, locale) do
     case Resolver.resolve_public(b.translations, locale).row do
@@ -179,7 +240,10 @@ defmodule KivaWeb.PartnerLive do
       live_chat={true}
       page="partner"
     >
-      <h1 class="font-display text-3xl sm:text-4xl font-semibold text-secondary">
+      <h1
+        lang={@locale}
+        class="font-display text-2xl sm:text-4xl hyphens-auto wrap-anywhere font-semibold text-secondary"
+      >
         {gettext("Partner workspace")}
       </h1>
 
@@ -189,11 +253,52 @@ defmodule KivaWeb.PartnerLive do
 
       <%= if @partner_id do %>
         <div :if={@mode == :list}>
+          <.collection_groups collections={@overview.collections} locale={@locale} />
+
+          <section id="partner-applications" class="application-work mt-4">
+            <h2 :if={@has_applications} class="font-display font-semibold text-xl">
+              {gettext("Drafts & submissions")}
+            </h2>
+            <div id="active-applications" phx-update="stream">
+              <article :for={{id, d} <- @streams.active} id={id} class="review-card">
+                <h3 class="text-lg font-semibold">
+                  {borrower_name(d.borrower, @locale)} · {application_status(d.status)}
+                </h3>
+                <p :if={LoanApplications.source_lc(d)}>{LoanApplications.source_lc(d).title}</p>
+                <%= if d.status == "changes_requested" do %>
+                  <p :if={d.submitted_by} class="text-sm my-2">{assignee(d.submitted_by)}</p>
+                  <p class="whitespace-pre-wrap font-medium">{d.changes_requested_reason}</p>
+                  <button
+                    :if={LoanApplications.editable?(d, @current_user)}
+                    id={"correct-#{d.id}"}
+                    class="action primary mt-3"
+                    phx-click="edit_draft"
+                    phx-value-id={d.id}
+                  >
+                    {gettext("Correct application")}
+                  </button>
+                <% else %>
+                  <p class="mt-2">
+                    {gettext(
+                      "Staff must approve the application and all translations. You can leave this page."
+                    )}
+                  </p>
+                  <p :if={Kiva.Lending.pending_locales(d) != []} class="mt-1 text-sm">
+                    {gettext("Translations")} · {Enum.map_join(
+                      Kiva.Lending.pending_locales(d),
+                      ", ",
+                      &locale_native_name/1
+                    )}
+                  </p>
+                <% end %>
+              </article>
+            </div>
+          </section>
           <p class="text-base-content/70">
             {gettext("Start a new loan application for one of your borrowers, or onboard a new one.")}
           </p>
 
-          <div :if={@overview} class="stats stats-vertical sm:stats-horizontal shadow mt-2">
+          <div :if={@overview} class="stats stats-vertical sm:stats-horizontal max-w-full shadow mt-2">
             <div class="stat">
               <div class="stat-title">{gettext("Active loans")}</div>
               <div class="stat-value text-2xl">{@overview.count}</div>
@@ -208,17 +313,7 @@ defmodule KivaWeb.PartnerLive do
               <div class="stat-title">{gettext("Fundraising")}</div>
               <div class="stat-value text-2xl">{@overview.live_count}</div>
             </div>
-            <div class="stat">
-              <div class="stat-title">{gettext("Repayments due")}</div>
-              <div class="stat-value text-2xl">{@overview.repayments_due_count}</div>
-              <div :if={@overview.repayments_due_count > 0} class="stat-actions">
-                <.link navigate={~p"/partner/repayments"} class="btn btn-xs btn-primary">
-                  {gettext("Manage")}
-                </.link>
-              </div>
-            </div>
           </div>
-
           <button class="btn btn-primary btn-sm mt-4" onclick="onboard_borrower_modal.showModal()">
             <.icon name="hero-plus" class="size-4" /> {gettext("Onboard a new borrower")}
           </button>
@@ -273,7 +368,7 @@ defmodule KivaWeb.PartnerLive do
 
           <div class="grid sm:grid-cols-2 gap-3 mt-4">
             <div :for={b <- @borrowers} class="card bg-base-100 border border-base-200">
-              <div class="card-body p-4 flex-row items-center justify-between">
+              <div class="card-body p-4 flex-row flex-wrap items-center justify-between">
                 <div class="flex items-center gap-3">
                   <div :if={b.image_url} class="avatar">
                     <div class="w-9 rounded-full"><img src={b.image_url} alt="" /></div>
@@ -311,159 +406,140 @@ defmodule KivaWeb.PartnerLive do
             </button>
           </div>
 
-          <h2 :if={@drafts != []} class="text-xl font-semibold mt-8">
-            {gettext("Drafts & submissions")}
-          </h2>
-          <ul class="mt-2 space-y-2">
-            <li :for={d <- @drafts} class="border border-base-200 rounded p-2">
-              <div class="flex items-center justify-between">
-                <span>
-                  #{d.id} ·
-                  <span class={[
-                    "badge badge-sm",
-                    (d.status == "changes_requested" && "badge-warning") || "badge-ghost"
-                  ]}>
-                    {status_label(d.status)}
-                  </span>
-                </span>
+          <section class="application-work mt-6">
+            <h2 :if={@has_drafts} class="text-xl font-semibold">{gettext("Drafts & submissions")}</h2>
+            <div id="partner-drafts" phx-update="stream" class="grid sm:grid-cols-2 gap-x-4">
+              <article :for={{id, d} <- @streams.drafts} id={id} class="review-card">
+                <h3 class="font-semibold">
+                  {borrower_name(d.borrower, @locale)} · {application_status(d.status)}
+                </h3>
+                <p :if={LoanApplications.source_lc(d)}>{LoanApplications.source_lc(d).title}</p>
                 <button
-                  :if={d.status in ["draft", "changes_requested"]}
-                  class="btn btn-xs"
+                  id={"continue-#{d.id}"}
+                  class="action mt-2"
                   phx-click="edit_draft"
                   phx-value-id={d.id}
                 >
-                  {if(d.status == "changes_requested",
-                    do: gettext("Address changes"),
-                    else: gettext("Continue")
-                  )}
+                  {gettext("Continue")}
                 </button>
-              </div>
-              <p
-                :if={d.status == "changes_requested" && d.changes_requested_reason}
-                class="text-xs text-warning mt-1 flex items-center gap-1"
-              >
-                <.icon name="hero-exclamation-triangle" class="size-3" /> {d.changes_requested_reason}
-              </p>
-            </li>
-          </ul>
+              </article>
+            </div>
+          </section>
         </div>
 
-        <div :if={@mode == :draft && @draft} class="mt-2">
-          <button class="btn btn-ghost btn-sm" phx-click="back">
+        <div :if={@mode == :draft && @draft} class="application-work mt-2 max-w-3xl">
+          <button class="link link-primary py-3" phx-click="back">
             <.icon name="hero-arrow-left" class="size-4" /> {gettext("Back")}
           </button>
-
-          <div :if={@suggestions[:prior_amount_cents]} class="alert alert-info mt-2 flex-wrap">
-            <.icon name="hero-sparkles" class="size-5" />
+          <h2 class="font-display font-semibold text-2xl">
+            {borrower_name(@draft.borrower, @locale)} · {application_status(@draft.status)}
+          </h2>
+          <p
+            :if={@draft.changes_requested_reason}
+            id="partner-request"
+            class="my-3 border-l-4 border-primary p-3 bg-base-200 whitespace-pre-line"
+          >
+            {@draft.changes_requested_reason}
+          </p>
+          <div :if={@suggestions[:prior_amount_cents]} class="mt-2 flex flex-wrap gap-3 items-center">
             <span>
-              {gettext("Reuse suggestion")}: {money(@suggestions[:prior_amount_cents], "USD", @locale)} / {@suggestions[
-                :prior_term_months
-              ]} {gettext("months")}
+              {gettext("Previous loan")} · {money(@suggestions.prior_amount_cents, "USD", @locale)} / {@suggestions.prior_term_months} {gettext(
+                "months"
+              )}
             </span>
-            <button class="btn btn-xs" phx-click="use_prior_terms">
-              {gettext("Use prior terms")}
+            <button class="action" phx-click="use_prior_terms">
+              {gettext("Use this amount and term")}
             </button>
           </div>
 
-          <form phx-submit="save_draft" class="grid sm:grid-cols-2 gap-3 mt-4">
-            <label class="block">
-              <span class="flex items-center gap-1.5 text-sm font-medium text-base-content/70 mb-1">
-                {gettext("Amount")}
-                <span class="badge badge-ghost badge-sm font-normal">{gettext("USD")}</span>
-              </span>
-              <input
-                type="number"
-                name="amount"
-                step="25"
-                min="25"
-                class="input input-bordered input-sm w-full"
-                value={@draft.loan_amount_cents > 0 && div(@draft.loan_amount_cents, 100)}
-              />
-            </label>
-            <label class="block">
-              <span class="flex items-center gap-1.5 text-sm font-medium text-base-content/70 mb-1">
-                {gettext("Term")}
-                <span class="badge badge-ghost badge-sm font-normal">{gettext("months")}</span>
-              </span>
-              <input
-                type="number"
-                name="term"
-                class="input input-bordered input-sm w-full"
-                value={@draft.repayment_term_months}
-              />
-            </label>
-            <label class="block">
-              <span class="block text-sm font-medium text-base-content/70 mb-1">
-                {gettext("Sector")}
-              </span>
-              <select name="sector_id" class="select select-bordered select-sm w-full">
-                <option value="">—</option>
-                <option :for={s <- @sectors} value={s.id} selected={@draft.sector_id == s.id}>
-                  {s.name}
-                </option>
-              </select>
-            </label>
-            <label class="block">
-              <span class="block text-sm font-medium text-base-content/70 mb-1">
-                {gettext("Source language")}
-              </span>
-              <select name="source_locale_code" class="select select-bordered select-sm w-full">
-                <option
-                  :for={code <- Kiva.Localization.supported_locales()}
-                  value={code}
-                  selected={@draft.source_locale_code == code}
-                >
-                  {locale_native_name(code)}
-                </option>
-              </select>
-            </label>
-            <label class="block sm:col-span-2">
-              <span class="block text-sm font-medium text-base-content/70 mb-1">
-                {gettext("Title")}
-              </span>
-              <input
-                name="title"
-                class="input input-bordered input-sm w-full"
-                value={@src && @src.title}
-              />
-            </label>
-            <label class="block sm:col-span-2">
-              <span class="block text-sm font-medium text-base-content/70 mb-1">
-                {gettext("Short description")}
-              </span>
-              <input
-                name="short_description"
-                class="input input-bordered input-sm w-full"
-                value={@src && @src.short_description}
-              />
-            </label>
-            <label class="block sm:col-span-2">
-              <span class="block text-sm font-medium text-base-content/70 mb-1">
-                {gettext("Borrower story")}
-              </span>
-              <textarea name="borrower_story" class="textarea textarea-bordered w-full" rows="3">{@src && @src.borrower_story}</textarea>
-            </label>
-            <label class="block sm:col-span-2">
-              <span class="block text-sm font-medium text-base-content/70 mb-1">
-                {gettext("How the loan will be used")}
-              </span>
-              <textarea name="loan_use" class="textarea textarea-bordered w-full" rows="2">{@src && @src.loan_use}</textarea>
-            </label>
-            <label class="block sm:col-span-2">
-              <span class="block text-sm font-medium text-base-content/70 mb-1">
-                {gettext("Public risk summary")}
-              </span>
-              <textarea name="risk_summary_public" class="textarea textarea-bordered w-full" rows="2">{@src && @src.risk_summary_public}</textarea>
-            </label>
-            <div class="sm:col-span-2 flex gap-2">
-              <button class="btn btn-sm">{gettext("Save draft")}</button>
+          <.form
+            id="loan-draft"
+            for={@form}
+            phx-change="draft_changed"
+            phx-submit="save_draft"
+            novalidate
+            class="review-card"
+          >
+            <div :if={@invalid != []} id="draft-errors" role="alert" class="mb-4">
+              <p class="font-semibold">{gettext("Check these fields")}</p>
+              <ul class="list-disc pl-5">
+                <li :for={key <- @invalid}>
+                  <a class="link" href={"#draft_#{key}"}>{field_label(key)}</a>
+                  <span :if={key == :amount}>
+                    {gettext("Use a positive amount in multiples of $25.")}
+                  </span>
+                  <span :if={key == :term}>
+                    {gettext("Enter a positive number of whole months.")}
+                  </span>
+                </li>
+              </ul>
             </div>
-          </form>
-
-          <div class="divider">{gettext("Review & submit")}</div>
-          <button class="btn btn-primary" phx-click="submit_review">
-            <.icon name="hero-paper-airplane" class="size-4" /> {gettext("Submit for staff review")}
-          </button>
+            <.input
+              :if={!@draft.borrower_id}
+              field={@form[:borrower_id]}
+              type="select"
+              label={field_label(:borrower_id)}
+              options={Enum.map(@borrowers, &{borrower_name(&1, @locale), &1.id})}
+              prompt="—"
+              required
+            />
+            <div class="grid sm:grid-cols-2 gap-x-4">
+              <.input
+                field={@form[:amount]}
+                type="number"
+                min="25"
+                step="25"
+                required
+                label={field_label(:amount)}
+                aria-invalid={to_string(:amount in @invalid)}
+              />
+              <.input
+                field={@form[:term]}
+                type="number"
+                min="1"
+                step="1"
+                required
+                label={field_label(:term)}
+                aria-invalid={to_string(:term in @invalid)}
+              />
+              <.input
+                field={@form[:sector_id]}
+                type="select"
+                label={field_label(:sector_id)}
+                required
+                prompt="—"
+                aria-invalid={to_string(:sector_id in @invalid)}
+                options={Enum.map(@sectors, &{&1.name, &1.id})}
+              />
+              <.input
+                field={@form[:source_locale_code]}
+                type="select"
+                label={field_label(:source_locale_code)}
+                options={
+                  Enum.map(Kiva.Localization.supported_locales(), &{locale_native_name(&1), &1})
+                }
+              />
+            </div>
+            <.input
+              :for={key <- LoanApplications.text_fields()}
+              field={@form[key]}
+              label={field_label(key)}
+              type={if key in [:title, :short_description], do: "text", else: "textarea"}
+              required={key in [:title, :borrower_story, :loan_use]}
+              aria-invalid={to_string(key in @invalid)}
+            />
+            <p class="text-sm mb-4" id="risk-source">
+              {risk_label(@form[:risk_summary_public].value)}
+            </p>
+            <div class="review-actions">
+              <button id="save-draft" class="action" name="intent" value="save">
+                {gettext("Save draft")}
+              </button>
+              <button id="submit-review" class="action primary" name="intent" value="submit">
+                {gettext("Submit for staff review")}
+              </button>
+            </div>
+          </.form>
         </div>
       <% end %>
     </Layouts.app>

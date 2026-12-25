@@ -1,52 +1,115 @@
-<Layouts.app flash={@flash} current_user={@current_user} locale={@locale}>
-  <div class="mx-auto max-w-md mt-6">
-    <div class="text-center mb-6">
-      <h1 class="font-display text-3xl font-semibold text-secondary">
-        {gettext("Welcome back")}
-      </h1>
-      <p class="text-base-content/70 mt-1">
-        {gettext("Sign in to lend — or try a demo account below. All passwords are")} <code>password</code>.
-      </p>
-    </div>
-
-    <div class="card bg-base-100 border border-base-200">
-      <div class="card-body gap-4">
-        <div :if={@error_message} class="alert alert-error">
-          <.icon name="hero-exclamation-circle" class="size-5" /> {@error_message}
-        </div>
-
-        <.form
-          :let={f}
-          for={%{}}
-          as={:user}
-          action={~p"/login"}
-          class="space-y-4"
-          onsubmit="this.querySelector('button').setAttribute('disabled','disabled')"
-        >
-          <.input field={f[:email]} type="email" label={gettext("Email")} required value="" />
-          <.input
-            field={f[:password]}
-            type="password"
-            label={gettext("Password")}
-            required
-            value=""
-          />
-          <.button class="btn btn-primary w-full">{gettext("Sign in")}</.button>
-        </.form>
-
-        <div class="divider text-sm text-base-content/50">{gettext("Or try a demo account")}</div>
-        <div class="grid grid-cols-1 gap-2">
-          <button
-            :for={acct <- demo_accounts()}
-            type="button"
-            class="btn btn-outline btn-sm justify-between"
-            onclick={"document.querySelector('input[name=\"user[email]\"]').value='#{acct.email}';document.querySelector('input[name=\"user[password]\"]').value='password';"}
-          >
-            <span class="badge badge-neutral">{acct.role}</span>
-            <span>{acct.email}</span>
-          </button>
+<Layouts.app flash={@flash} current_user={@current_user} locale={@locale} page="login">
+  <section class="mx-auto max-w-md space-y-5">
+    <div :if={@profile} id="chosen-loan" class="space-y-3">
+      <.link
+        id="back-to-loan"
+        href={@back_path}
+        class="inline-flex items-center gap-1 text-sm font-medium text-secondary hover:underline"
+      >
+        <.icon name="hero-arrow-left" class="size-4" /> {gettext("Back to the loan")}
+      </.link>
+      <div class="flex items-center gap-3">
+        <img
+          :if={@profile.borrower_image}
+          src={@profile.borrower_image}
+          alt=""
+          class="size-16 shrink-0 rounded-xl object-cover"
+        />
+        <div class="min-w-0 break-words">
+          <h1 class="font-display text-3xl font-semibold text-secondary">
+            {gettext("Continue with %{name}", name: @profile.borrower_name || @profile.title)}
+          </h1>
+          <p class="mt-1 text-base-content/75">
+            {@profile.title}
+            <span
+              :if={@profile.fallback_used}
+              class="badge badge-sm badge-warning"
+              title={gettext("Showing a fallback language")}
+            >
+              {String.upcase(@profile.resolved_locale || "en")}
+            </span>
+          </p>
         </div>
       </div>
+      <p :if={Kiva.Lending.Loan.lendable?(@profile.loan)} class="font-semibold text-secondary">
+        {KivaWeb.Contribution.remaining(Kiva.Lending.Loan.remaining_cents(@profile.loan), @locale)}
+      </p>
+      <p :if={Kiva.Lending.Loan.lendable?(@profile.loan)}>
+        {gettext(
+          "Choose the lender account to return to this loan. You decide whether to lend after sign-in."
+        )}
+      </p>
+      <p :if={!Kiva.Lending.Loan.lendable?(@profile.loan)} role="status">
+        {loan_status_label(@profile.loan.status)} · {gettext("Lending is closed for this loan.")}
+        <.link href={~p"/loans"} class="link link-primary">{gettext("Browse loans")}</.link>
+      </p>
     </div>
-  </div>
+    <h1 :if={!@profile} class="font-display text-3xl font-semibold text-secondary">
+      {gettext("Sign in")}
+    </h1>
+    <p :if={@unavailable} role="alert">
+      {gettext("Loan not found.")}
+      <.link href={@back_path} class="link link-primary">{gettext("Browse loans")}</.link>
+    </p>
+    <p class="text-sm text-base-content/75">
+      {gettext("Demo data only — no real money moves. Repayments are simulated.")}
+    </p>
+    <div class="flex flex-col gap-5 rounded-2xl bg-base-100 border border-base-200 p-4 sm:p-6 shadow-sm">
+      <.form
+        for={@demo_form}
+        id="demo-sign-in"
+        action={@login_path}
+        aria-label={gettext("Demo accounts")}
+        class="grid gap-2 auto-rows-fr"
+      >
+        <.input field={@demo_form[:password]} id="demo-password" type="hidden" />
+        <button
+          :for={acct <- Enum.sort_by(demo_accounts(), &(&1.role != "lender"))}
+          id={"demo-#{acct.role}"}
+          type="submit"
+          name="user[email]"
+          value={acct.email}
+          class={[
+            "flex min-h-12 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2",
+            if(acct.role == "lender" && @profile,
+              do: "border-secondary bg-secondary text-secondary-content hover:brightness-110",
+              else: "border-base-300 hover:border-primary hover:bg-primary/5"
+            )
+          ]}
+        >
+          <span class="font-semibold">{role_label(acct.role)}</span>
+          <span class="text-sm break-all">{acct.email}</span>
+        </button>
+      </.form>
+      <.form
+        for={@form}
+        id="login-form"
+        action={@login_path}
+        class={["space-y-3", @error_message && "order-first"]}
+      >
+        <h2 class="font-semibold">{gettext("Sign in with email")}</h2>
+        <p :if={@error_message} id="login-error" role="alert" class="text-error font-semibold">
+          {@error_message}
+        </p>
+        <.input
+          id="login-email"
+          field={@form[:email]}
+          type="email"
+          autocomplete="username"
+          label={gettext("Email")}
+          required
+        />
+        <.input
+          id="login-password"
+          field={@form[:password]}
+          type="password"
+          autocomplete="current-password"
+          label={gettext("Password")}
+          required
+          value=""
+        />
+        <.button id="submit-login" class="btn btn-primary w-full">{gettext("Sign in")}</.button>
+      </.form>
+    </div>
+  </section>
 </Layouts.app>

@@ -15,8 +15,9 @@ defmodule KivaWeb.ChatLive do
   """
   use KivaWeb, :live_view
 
-  alias Kiva.{AI, Commands}
+  alias Kiva.AI
   alias Kiva.AI.Assistant
+  alias KivaWeb.Contribution
 
   @impl true
   def mount(_params, session, socket) do
@@ -32,7 +33,7 @@ defmodule KivaWeb.ChatLive do
           AI.start_conversation(%{
             user_id: user && user.id,
             actor_role: role(user),
-            locale: locale,
+            locale_code: locale,
             page_context: %{"page" => "/"}
           })
 
@@ -42,19 +43,26 @@ defmodule KivaWeb.ChatLive do
       end
 
     {:ok,
-     assign(socket,
+     socket
+     |> assign(
        current_user: user,
        locale: locale,
        page: "/",
-       messages: [],
+       sequence: 0,
+       proposals: %{},
+       chat_form: to_form(%{"message" => ""}),
        open: false,
+       opened: false,
        needs_setup: Kiva.AI.LLM.needs_setup?()
-     ), layout: false}
+     )
+     |> stream(:messages, []), layout: false}
   end
 
   @impl true
   def handle_event("toggle", _, socket),
-    do: {:noreply, assign(socket, open: !socket.assigns.open)}
+    do: {:noreply, assign(socket, open: !socket.assigns.open, opened: true)}
+
+  def handle_event("close_chat", _, socket), do: {:noreply, assign(socket, open: false)}
 
   def handle_event("page_changed", %{"page" => page}, socket),
     do: {:noreply, assign(socket, page: page)}
@@ -62,42 +70,92 @@ defmodule KivaWeb.ChatLive do
   def handle_event("send", %{"message" => text}, socket) when is_binary(text) and text != "" do
     result = Assistant.respond(ctx(socket), text)
 
-    messages =
-      socket.assigns.messages ++
-        [
-          %{role: "user", text: text, action: nil},
-          %{role: "assistant", text: result.reply, action: result[:action]}
-        ]
+    seq = socket.assigns.sequence + 2
 
-    {:noreply, assign(socket, messages: messages)}
+    reply = %{
+      id: seq,
+      role: "assistant",
+      text: result.reply,
+      action: result[:action],
+      slug: result[:slug]
+    }
+
+    socket =
+      socket
+      |> stream_insert(:messages, %{id: seq - 1, role: "user", text: text})
+      |> stream_insert(:messages, reply)
+      |> assign(sequence: seq)
+      |> push_event("chat:reveal", %{id: seq})
+
+    if action = result[:action] do
+      proposal = %{
+        id: seq,
+        preview_id: action.preview_id,
+        name: action[:name],
+        slug: result[:slug]
+      }
+
+      {:noreply, update(socket, :proposals, &Map.put(&1, to_string(action.preview_id), proposal))}
+    else
+      {:noreply, socket}
+    end
   end
 
   def handle_event("send", _, socket), do: {:noreply, socket}
 
-  def handle_event("confirm_command", %{"preview-id" => pid}, socket) do
-    preview = AI.get_action_preview!(String.to_integer(pid))
-    params = preview.preview["params"] || %{}
+  def handle_event(event, %{"preview-id" => id}, socket)
+      when event in ["confirm_command", "cancel_command"] do
+    case Map.pop(socket.assigns.proposals, to_string(id)) do
+      {nil, _} ->
+        {:noreply, socket}
 
-    case Commands.execute(preview.command_key, socket.assigns.current_user, params) do
-      {:ok, %{locale: code}} when preview.command_key == "set_locale" ->
-        AI.mark_preview_executed(preview)
-        {:noreply, redirect(socket, to: ~p"/locale/#{code}")}
-
-      {:ok, _result} ->
-        AI.mark_preview_executed(preview)
-        {:noreply, append_assistant(socket, gettext("Done."))}
-
-      {:error, reason} ->
-        {:noreply,
-         append_assistant(socket, "#{gettext("I couldn't complete that")}: #{inspect(reason)}")}
+      {proposal, remaining} ->
+        decide(event, proposal, assign(socket, proposals: remaining))
     end
   end
 
-  defp append_assistant(socket, text),
-    do:
-      assign(socket,
-        messages: socket.assigns.messages ++ [%{role: "assistant", text: text, action: nil}]
-      )
+  defp decide(event, proposal, socket) do
+    user = socket.assigns.current_user
+    conv = socket.assigns.conversation_id
+    locale = socket.assigns.locale
+
+    result =
+      case event do
+        "confirm_command" -> AI.confirm_preview(conv, user, proposal.preview_id)
+        "cancel_command" -> AI.cancel_preview(conv, user, proposal.preview_id)
+      end
+
+    case result do
+      {:ok, %{"locale" => code}} ->
+        {:noreply, redirect(socket, to: ~p"/locale/#{code}")}
+
+      {:ok, receipt} ->
+        thanks = Contribution.thanks(proposal.name, receipt["amount_cents"], locale)
+
+        progress =
+          Contribution.progress(
+            receipt["before_percent"],
+            receipt["after_percent"],
+            receipt["remaining_cents"],
+            locale
+          )
+
+        finish(socket, proposal, thanks <> "\n" <> progress)
+
+      :ok ->
+        finish(socket, proposal, gettext("Cancelled."))
+
+      {:error, reason} ->
+        finish(socket, proposal, Contribution.problem(reason, locale))
+    end
+  end
+
+  defp finish(socket, proposal, text) do
+    message = %{id: proposal.id, role: "assistant", text: text, slug: proposal.slug, status: true}
+
+    {:noreply,
+     socket |> stream_insert(:messages, message) |> push_event("chat:reveal", %{id: message.id})}
+  end
 
   defp ctx(socket) do
     %{
@@ -117,15 +175,24 @@ defmodule KivaWeb.ChatLive do
     ~H"""
     <div id="kiva-chat-root" phx-hook="ChatNav" class="fixed bottom-4 right-4 z-50">
       <div
-        :if={@open}
-        class="card bg-base-100 border border-base-300 shadow-[0_24px_70px_-10px_rgba(0,0,0,0.45)]! w-[calc(100vw-2rem)] sm:w-[32rem] max-w-[32rem] mb-2 absolute bottom-20 right-0"
+        :if={@opened}
+        id="chat-panel"
+        class={[
+          "card bg-base-100 border border-base-300 shadow-[0_24px_70px_-10px_rgba(0,0,0,0.45)]! w-[calc(100vw-2rem)] sm:w-[32rem] max-w-[32rem] mb-2 absolute bottom-20 right-0 max-h-[calc(100dvh-7rem)] overflow-y-auto",
+          !@open && "hidden!"
+        ]}
       >
-        <div class="card-body p-3 gap-2">
+        <div class="card-body min-h-0 p-3 gap-2">
           <div class="flex items-center justify-between">
             <h3 class="font-semibold flex items-center gap-1">
               <.icon name="hero-sparkles" class="size-5 text-primary" /> {gettext("Kredo Assistant")}
             </h3>
-            <button phx-click="toggle" class="btn btn-ghost btn-xs btn-circle">
+            <button
+              id="chat-close"
+              phx-click="toggle"
+              aria-label={gettext("Close")}
+              class="btn btn-ghost btn-sm btn-circle"
+            >
               <.icon name="hero-x-mark" class="size-4" />
             </button>
           </div>
@@ -141,49 +208,73 @@ defmodule KivaWeb.ChatLive do
             </span>
           </div>
 
-          <div class="h-80 sm:h-96 overflow-y-auto space-y-2 text-sm pr-1">
-            <p :if={@messages == []} class="text-base-content/50">
+          <div
+            id="chat-messages"
+            phx-update="stream"
+            class="max-h-80 sm:max-h-96 overflow-y-auto space-y-2 text-sm pr-1"
+          >
+            <p id="chat-empty" class="hidden only:block text-base-content/70">
               {gettext("Ask me about loans, how lending works, or say “switch to Spanish”.")}
             </p>
             <div
-              :for={m <- @messages}
+              :for={{id, m} <- @streams.messages}
+              id={id}
               class={["chat", (m.role == "user" && "chat-end") || "chat-start"]}
-              id={"chat-msg-#{m.role}-#{:erlang.phash2(m)}"}
             >
-              <div class={[
-                "chat-bubble whitespace-pre-line",
-                m.role == "user" && "chat-bubble-primary"
-              ]}>
-                {m.text}
-                <div :if={m[:action]} class="mt-2">
+              <div class={["chat-bubble", m.role == "user" && "chat-bubble-primary"]}>
+                <p role={m[:status] && "status"} class="whitespace-pre-line">{m.text}</p>
+                <.link
+                  :if={m[:slug]}
+                  navigate={~p"/loans/#{m.slug}"}
+                  phx-click={JS.push("close_chat")}
+                  class="link"
+                >
+                  {gettext("View loan")}
+                </.link>
+                <.contribution_actions :if={m[:action]} class="mt-2">
                   <button
+                    id={"chat-confirm-#{m.action.preview_id}"}
                     phx-click="confirm_command"
                     phx-value-preview-id={m.action.preview_id}
-                    class="btn btn-xs btn-primary"
+                    class="btn btn-primary"
                   >
-                    <.icon name="hero-check" class="size-3" /> {m.action.label}
+                    <.icon name="hero-check" class="size-4" /> {m.action.label}
                   </button>
-                </div>
+                  <button
+                    id={"chat-cancel-#{m.action.preview_id}"}
+                    phx-click="cancel_command"
+                    phx-value-preview-id={m.action.preview_id}
+                    class="btn btn-outline"
+                  >
+                    {gettext("Cancel")}
+                  </button>
+                </.contribution_actions>
               </div>
             </div>
           </div>
 
-          <form phx-submit="send" class="flex gap-1">
-            <input
-              id={"chat-input-#{length(@messages)}"}
-              name="message"
-              autocomplete="off"
-              placeholder={gettext("Type a message")}
-              class="input input-sm input-bordered flex-1"
-            />
-            <button class="btn btn-sm btn-primary">
+          <.form for={@chat_form} id="chat-form" phx-submit="send" class="flex items-start gap-1">
+            <div class="min-w-0 flex-1 [&_.fieldset]:p-0 [&_.fieldset]:m-0">
+              <.input
+                id={"chat-input-#{@sequence}"}
+                field={@chat_form[:message]}
+                type="text"
+                autocomplete="off"
+                aria-label={gettext("Type a message")}
+                placeholder={gettext("Type a message")}
+                class="input input-bordered w-full"
+              />
+            </div>
+            <button id="chat-send" class="btn btn-primary" aria-label={gettext("Send")}>
               <.icon name="hero-paper-airplane" class="size-4" />
             </button>
-          </form>
+          </.form>
         </div>
       </div>
 
       <button
+        id="chat-toggle"
+        aria-expanded={to_string(@open)}
         phx-click="toggle"
         class="btn btn-primary btn-circle btn-lg size-16 shadow-[0_12px_32px_-6px_rgba(0,0,0,0.5)]!"
         title={gettext("Kredo Assistant")}

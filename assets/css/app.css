@@ -125,6 +125,50 @@
   }
 }
 
+/* Keep the header links and icon targets on the same baseline at every width. */
+.header-actions .header-button, .main-links a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: max(40px, 2.5rem);
+  padding: 0.375rem 0.6rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  border-radius: 0.625rem;
+  cursor: pointer;
+  transition: background-color 150ms;
+}
+.header-actions button:hover, .main-links a:hover {
+  background: var(--color-base-200);
+}
+#mobile-navigation .main-links {
+  display: grid;
+  grid-auto-rows: 1fr;
+  width: min(16rem, 100vw - 1rem);
+}
+#mobile-navigation .main-links a { justify-content: start; }
+/* The grid above must not leave transparent links over a page after the menu closes. */
+#mobile-navigation:not(:focus-within):not(.dropdown-open) .main-links {
+  display: none;
+}
+
+@media (width < 40rem) {
+  .header-actions .dropdown { position: static; }
+  .header-actions .dropdown-content {
+    top: 100%;
+    right: 0.5rem;
+    max-width: calc(100vw - 1rem);
+    max-height: 75dvh;
+    overflow-y: auto;
+  }
+}
+
+/* Fit up to four equal choices per row. Give long prices room to wrap as a group. */
+.drawer-amounts {
+  grid-template-columns: repeat(auto-fit, minmax(max(3.125rem, (100% - 1.5rem) / 4), 1fr));
+}
+
 /* Soft, warm card shadow for the Kiva feel */
 .card {
   box-shadow:
@@ -150,4 +194,112 @@
   background-color: oklch(95% 0.025 85);
   background-image: radial-gradient(circle at 50% 0, transparent 8px, oklch(74% 0.07 75 / 0.22) 9px 10px, transparent 11px);
   background-size: 22px 14px;
+}
+
+
+/* Loan applications and review share one control group at every text size. */
+.application-work {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.application-work .review-card {
+  background: var(--color-base-100);
+  border: 1px solid var(--color-base-300);
+  border-radius: 1rem;
+  padding: clamp(0.875rem, 3vw, 1.5rem);
+  margin-block: 0.75rem;
+}
+.application-work .review-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  grid-auto-rows: 1fr;
+  gap: 0.625rem;
+}
+.application-work .action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0.55rem 0.9rem;
+  background: var(--color-base-100);
+  color: var(--color-primary);
+  border: 1px solid var(--color-primary);
+  border-radius: 0.8rem;
+  cursor: pointer;
+  text-align: center;
+  font-weight: 600;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.application-work .action:is(.primary, :hover:not(:disabled), [aria-pressed="true"]) {
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+}
+.application-work .action:disabled {
+  cursor: default;
+  border-color: var(--color-base-300);
+  color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
+}
+.application-work .action:focus-visible {
+  outline: 2px solid var(--color-secondary);
+  outline-offset: 3px;
+}
+.application-work :is(.fieldset, label, .label, input, textarea, select) {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  font-size: 1rem;
+}
+.application-work .label {
+  color: var(--color-base-content);
+}
+.application-work textarea {
+  white-space: pre-wrap;
+}
+.application-work :is(input, select, textarea)[aria-invalid="true"] {
+  border-color: var(--color-error);
+}
+
+/* Keep borrower, date and amount together when the receipt actions wrap. */
+.receipt-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  align-items: center;
+  gap: 1rem;
+}
+.application-work .receipt-row[data-selected] {
+  border-color: var(--color-primary);
+  background: color-mix(in oklab, var(--color-primary) 5%, var(--color-base-100));
+}
+.application-work .receipt-row .review-actions:empty {
+  display: none;
+}
+#repayments-search .label {
+  margin-bottom: 0.5rem;
+}
+.application-work #receipt-selection {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.875rem;
+}
+@media (min-height: 45rem) {
+  #receipt-selection[data-pending] {
+    position: sticky;
+    top: 4.5rem;
+    z-index: 10;
+    box-shadow: 0 4px 16px #102c1b14;
+  }
+}
+#repayment-work :is(a, button, input, [tabindex]) {
+  scroll-margin-block-start: 5rem;
+}
+#repayment-list .receipt-row {
+  scroll-margin-block-start: 14rem;
+  padding: 1rem;
+}
+#partner-collections .action { line-height: 1.25; }
+#repayment-list .action {
+  line-height: 1.2;
+  padding-block: 0.3rem;
 }

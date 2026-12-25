@@ -88,7 +88,7 @@ defmodule KivaWeb.AppComponents do
     <.link
       :if={is_nil(@select_event)}
       navigate={~p"/loans/#{@item.loan.slug}"}
-      class="flex items-stretch bg-base-100 border border-base-200 rounded-2xl overflow-hidden hover:border-primary/40 hover:shadow-lg transition group"
+      class="flex max-[479px]:flex-col items-stretch bg-base-100 border border-base-200 rounded-2xl overflow-hidden hover:border-primary/40 hover:shadow-lg transition group"
     >
       <.loan_card_wide_body item={@item} locale={@locale} />
     </.link>
@@ -97,7 +97,7 @@ defmodule KivaWeb.AppComponents do
       type="button"
       phx-click={@select_event}
       phx-value-slug={@item.loan.slug}
-      class="flex items-stretch text-left w-full bg-base-100 border border-base-200 rounded-2xl overflow-hidden hover:border-primary/40 hover:shadow-lg transition group cursor-pointer"
+      class="flex max-[479px]:flex-col items-stretch text-left w-full bg-base-100 border border-base-200 rounded-2xl overflow-hidden hover:border-primary/40 hover:shadow-lg transition group cursor-pointer"
     >
       <.loan_card_wide_body item={@item} locale={@locale} />
     </button>
@@ -110,7 +110,7 @@ defmodule KivaWeb.AppComponents do
   defp loan_card_wide_body(assigns) do
     ~H"""
     <div class={[
-      "relative w-2/5 min-w-[8rem] shrink-0 overflow-hidden",
+      "relative w-2/5 min-w-[8rem] max-[479px]:w-full max-[479px]:aspect-[2/1] shrink-0 overflow-hidden",
       !@item[:borrower_image] && card_pattern(@item)
     ]}>
       <img
@@ -129,8 +129,8 @@ defmodule KivaWeb.AppComponents do
         {country_flag(@item.loan.country_code)} {country_name(@item.loan.country_code)}
       </span>
     </div>
-    <div class="flex flex-col flex-1 min-w-0 p-5 gap-1.5">
-      <span class="badge badge-sm border-0 bg-success/10 text-success uppercase tracking-wide text-[0.65rem] font-semibold w-fit">
+    <div class="flex flex-col flex-1 min-w-0 p-5 [overflow-wrap:anywhere] gap-1.5">
+      <span class="badge badge-sm border-0 bg-success/10 text-success uppercase tracking-wide text-[0.65rem] font-semibold w-fit max-w-full h-auto py-1 whitespace-normal">
         {trust_model_label(@item.loan.trust_model)}
       </span>
       <h3 class="font-display text-xl font-semibold text-secondary leading-tight">{@item.title}</h3>
@@ -169,17 +169,153 @@ defmodule KivaWeb.AppComponents do
     """
   end
 
+  attr :item, :map, required: true
+  attr :locale, :string, required: true
+
+  @doc "The same release and repayment facts on the loan and in the borrower's portal."
+  def loan_facts(assigns) do
+    assigns = assign(assigns, loan: assigns.item.loan, next: assigns.item.next_payment)
+
+    ~H"""
+    <div class="space-y-1 text-base-content/85" data-loan-status={@loan.status}>
+      <p :if={@loan.disbursed_at}>
+        {gettext("The partner released the funds on %{date}.",
+          date: fmt_date(@loan.disbursed_at, @locale)
+        )}
+      </p>
+      <%= cond do %>
+        <% @loan.status == "completed" -> %>
+          <p class="font-semibold text-success" data-complete>
+            {gettext("Fully repaid. No further payments are due.")}
+          </p>
+        <% @next -> %>
+          <p class="font-semibold" data-next-payment={@next.id}>
+            <.payment_date item={@item} locale={@locale} />
+          </p>
+        <% @loan.status in ["fundraising", "funded"] and is_nil(@loan.disbursed_at) -> %>
+          <p>{gettext("The partner has not released the funds. No payment is due.")}</p>
+        <% @loan.status == "fundraising" -> %>
+          <p>{gettext("No payment is due until the loan is fully funded.")}</p>
+        <% @loan.status == "funded" or Kiva.Lending.repayment_active?(@loan) -> %>
+          <p>{gettext("No repayment date is available.")}</p>
+        <% true -> %>
+      <% end %>
+    </div>
+    """
+  end
+
+  attr :item, :map, required: true
+  attr :locale, :string, required: true
+
+  def payment_date(assigns) do
+    next = assigns.item.next_payment
+    amount = money(next.amount_cents, assigns.item.loan.currency_code, assigns.locale)
+    date = fmt_date(next.due_on, assigns.locale)
+
+    label =
+      if Kiva.Lending.due?(next),
+        do: gettext("%{amount} due on %{date}", amount: amount, date: date),
+        else: gettext("Next payment of %{amount} on %{date}", amount: amount, date: date)
+
+    assigns = assign(assigns, :label, label)
+
+    ~H"""
+    {@label}
+    """
+  end
+
+  attr :note, :map, required: true
+  attr :locale, :string, required: true
+  attr :currency, :string, required: true
+
+  def payment_change(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :amount,
+        money(assigns.note.details["amount_cents"], assigns.currency, assigns.locale)
+      )
+
+    ~H"""
+    <span data-payment={@note.details["installment_id"]}>
+      {if @note.details["completed"],
+        do: gettext("Final repayment of %{amount}", amount: @amount),
+        else: gettext("Repayment of %{amount}", amount: @amount)}
+    </span>
+    <span :if={is_integer(@note.details["share_cents"])} class="block font-semibold" data-share>
+      {gettext("Your share was %{amount}.",
+        amount: money(@note.details["share_cents"], @currency, @locale)
+      )}
+    </span>
+    """
+  end
+
+  attr :note, :map, required: true
+  attr :locale, :string, required: true
+
+  attr :on_portfolio, :boolean, default: false
+
+  def notification(assigns) do
+    loan = assigns.note.loan
+
+    identity =
+      if loan && assigns.note.type not in ["changes_requested", "changes_addressed"],
+        do: Kiva.Lending.loan_identity(loan, assigns.locale)
+
+    assigns = assign(assigns, :identity, identity)
+
+    ~H"""
+    <div class="min-w-0 flex-1 break-words">
+      <div class="flex flex-wrap items-baseline gap-x-3">
+        <p class="font-semibold">{notif_title(@note)}</p>
+        <time datetime={DateTime.to_iso8601(@note.inserted_at)} class="text-sm text-base-content/70">
+          {fmt_date(@note.inserted_at, @locale)}
+        </time>
+      </div>
+      <.link
+        :if={@identity}
+        href={~p"/loans/#{@note.loan.slug}"}
+        class="inline-flex max-w-full items-center gap-1.5 py-1 link link-primary"
+      >
+        <span class="min-w-0 wrap-anywhere">
+          {Enum.join(Enum.reject([@identity.borrower_name, @identity.title], &is_nil/1), " · ")}
+          <span :if={@identity.fallback_used} class="badge badge-warning badge-xs">
+            {String.upcase(@identity.resolved_locale || "en")}
+          </span>
+        </span>
+        <.icon name="hero-arrow-right" class="size-4 shrink-0" />
+      </.link>
+      <p class="text-sm text-base-content/80">
+        <%= if @identity && @note.type == "repayment" && @note.details["amount_cents"] do %>
+          <.payment_change note={@note} locale={@locale} currency={@note.loan.currency_code} />
+        <% else %>
+          {notif_body(@note)}
+        <% end %>
+      </p>
+      <%= if !@identity && @on_portfolio && @note.link == "/portfolio" do %>
+        <.link href={~p"/notifications"} class="link link-primary text-sm">
+          {gettext("Notifications")} →
+        </.link>
+      <% else %>
+        <.link :if={!@identity && @note.link} href={@note.link} class="link link-primary text-sm">
+          {gettext("View")} →
+        </.link>
+      <% end %>
+    </div>
+    """
+  end
+
   attr :item, :map,
     required: true,
     doc: "a localized loan profile/card map with `.loan` and `.repayment`."
 
   attr :locale, :string, required: true
 
-  @doc "Post-fundraising repayment progress: paid installments, amounts, and a success bar."
+  @doc "Paid installments and totals. A plan without payments has no progress bar."
   def repayment_progress(assigns) do
     ~H"""
-    <div :if={@item[:repayment] && @item.repayment.total_count > 0}>
-      <div class="text-sm">
+    <div :if={@item[:repayment] && Kiva.Lending.show_repayments?(@item.loan, @item.repayment)}>
+      <div data-repaid={@item.repayment.paid_count} class="text-sm">
         {gettext("Repaid")}: {@item.repayment.paid_count}/{@item.repayment.total_count} · {money(
           @item.repayment.paid_cents,
           @item.loan.currency_code,
@@ -187,6 +323,7 @@ defmodule KivaWeb.AppComponents do
         )} {gettext("of")} {money(@item.repayment.total_cents, @item.loan.currency_code, @locale)}
       </div>
       <progress
+        :if={!Kiva.Lending.Loan.fundraising?(@item.loan)}
         class="progress progress-success w-full"
         value={@item.repayment.paid_count}
         max={@item.repayment.total_count}
@@ -217,6 +354,38 @@ defmodule KivaWeb.AppComponents do
     """
   end
 
+  attr :class, :string, default: ""
+  slot :inner_block, required: true
+
+  def contribution_actions(assigns) do
+    ~H"""
+    <div class={[
+      "grid max-w-md grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] auto-rows-fr gap-2",
+      "[&>button]:w-full [&>button]:whitespace-normal [&>button]:min-h-10 [&>button]:h-auto [&>button]:py-2",
+      @class
+    ]}>
+      {render_slot(@inner_block)}
+    </div>
+    """
+  end
+
+  attr :receipt, :map, required: true
+
+  def basket_receipt(assigns) do
+    ~H"""
+    <section id="basket-receipt" role="status" class="rounded-box bg-base-200 p-4 space-y-2 my-4">
+      <p :if={length(@receipt["entries"]) > 1} class="font-bold">
+        {gettext("You lent %{amount}.", amount: @receipt["total"])}
+      </p>
+      <div :for={entry <- @receipt["entries"]}>
+        <p class="font-semibold">{entry["thanks"]}</p>
+        <p>{entry["progress"]}</p>
+        <.link navigate={~p"/loans/#{entry["slug"]}"} class="link">{entry["title"]}</.link>
+      </div>
+    </section>
+    """
+  end
+
   attr :profile, :map,
     default: nil,
     doc: "a localized loan profile (from get_localized_loan/2), or nil."
@@ -229,6 +398,8 @@ defmodule KivaWeb.AppComponents do
     doc: "current user is a lender (shows the lend controls)."
 
   attr :amount, :string, default: "2500", doc: "selected lend amount in cents."
+  attr :problem, :string, default: nil
+  attr :options, :map, required: true
 
   @doc """
   Right-side loan-details drawer. Slides in over the page with a summary of a loan
@@ -240,10 +411,11 @@ defmodule KivaWeb.AppComponents do
     <div
       id="loan-drawer"
       class={[
-        "fixed inset-0 z-50 m-0 transition-opacity duration-300",
+        "fixed inset-0 z-[60] m-0 transition-opacity duration-300",
         (@open && "opacity-100 pointer-events-auto") || "opacity-0 pointer-events-none"
       ]}
-      aria-hidden={!@open}
+      aria-hidden={to_string(!@open)}
+      inert={!@open}
     >
       <div class="absolute inset-0 bg-black/40" phx-click="close_drawer"></div>
       <aside
@@ -257,8 +429,9 @@ defmodule KivaWeb.AppComponents do
         <div :if={@profile} class="flex flex-col h-full">
           <div class="flex items-center justify-end gap-1 px-3 py-2 border-b border-base-200">
             <.link
-              navigate={~p"/loans/#{@profile.loan.slug}"}
+              navigate={KivaWeb.LoanReturn.loan_path(@profile.loan.slug, @options)}
               class="btn btn-ghost btn-sm btn-circle"
+              aria-label={gettext("Open full page")}
               title={gettext("Open full page")}
             >
               <.icon name="hero-arrow-top-right-on-square" class="size-5" />
@@ -306,6 +479,7 @@ defmodule KivaWeb.AppComponents do
               </div>
             </div>
 
+            <.loan_facts item={@profile} locale={@locale} />
             <div :if={fundraising?(@profile)}>
               <.funding_bar item={@profile} locale={@locale} />
               <div class="flex justify-between items-end mt-2">
@@ -320,7 +494,7 @@ defmodule KivaWeb.AppComponents do
                 <div class="text-right ml-auto">
                   <span class="font-display text-xl font-semibold">
                     {money(
-                      max(@profile.loan.loan_amount_cents - @profile.loan.funded_amount_cents, 0),
+                      Kiva.Lending.Loan.remaining_cents(@profile.loan),
                       @profile.loan.currency_code,
                       @locale
                     )} {gettext("to go")}
@@ -332,7 +506,7 @@ defmodule KivaWeb.AppComponents do
               </div>
             </div>
 
-            <.repayment_progress :if={!fundraising?(@profile)} item={@profile} locale={@locale} />
+            <.repayment_progress item={@profile} locale={@locale} />
 
             <div :if={@profile.loan_use} class="border-l-4 border-success/40 pl-3">
               <p class="text-xs font-semibold uppercase tracking-wide text-base-content/60">
@@ -369,7 +543,7 @@ defmodule KivaWeb.AppComponents do
             </div>
           </div>
 
-          <div class="px-4 py-3 border-t border-base-200 space-y-2">
+          <div class="px-4 py-3 border-t border-base-200 space-y-2 max-h-[65dvh] overflow-y-auto">
             <div :if={!lendable?(@profile)} class="text-center text-sm text-base-content/60">
               <span class={[
                 "badge badge-sm border-0 font-medium mr-1",
@@ -379,68 +553,62 @@ defmodule KivaWeb.AppComponents do
               </span>
               {gettext("Lending is closed for this loan.")}
             </div>
-            <div :if={@can_lend && lendable?(@profile)} class="flex items-center gap-2">
+            <p :if={@problem} id="drawer-problem" role="alert" class="font-semibold text-sm">
+              {@problem}
+            </p>
+            <p :if={@can_lend && lendable?(@profile)} id="drawer-remaining" class="font-semibold">
+              {KivaWeb.Contribution.remaining(
+                Kiva.Lending.Loan.remaining_cents(@profile.loan),
+                @locale
+              )}
+            </p>
+            <div
+              :if={lendable?(@profile)}
+              role="group"
+              aria-label={gettext("Amount")}
+              class="drawer-amounts grid auto-rows-fr gap-2"
+            >
               <button
-                :for={{cents, label} <- [{"2500", "$25"}, {"5000", "$50"}, {"7500", "$75"}]}
+                :for={cents <- Kiva.Lending.Loan.choices(@profile.loan, KivaWeb.LoanReturn.amounts())}
+                id={"drawer-amount-#{cents}"}
                 type="button"
                 phx-click="set_drawer_amount"
                 phx-value-cents={cents}
+                aria-pressed={to_string(@amount == to_string(cents))}
                 class={[
-                  "btn btn-sm flex-1",
-                  (@amount == cents && "btn-primary") || "btn-outline border-base-300"
+                  "btn min-h-10 h-auto whitespace-nowrap px-1",
+                  (@amount == to_string(cents) && "btn-primary") || "btn-outline border-base-300"
                 ]}
               >
-                {label}
+                {money(cents, "USD", @locale)}
               </button>
-              <div class="dropdown dropdown-top dropdown-end">
-                <label
-                  tabindex="0"
-                  class={[
-                    "btn btn-sm gap-1",
-                    (@amount not in ["2500", "5000", "7500"] && "btn-primary") ||
-                      "btn-outline border-base-300"
-                  ]}
-                >
-                  {gettext("Other")} <.icon name="hero-chevron-down" class="size-3" />
-                </label>
-                <ul
-                  tabindex="0"
-                  class="dropdown-content menu bg-base-100 rounded-box z-10 w-32 p-2 shadow border border-base-200"
-                >
-                  <li :for={
-                    {cents, label} <- [
-                      {"10000", "$100"},
-                      {"15000", "$150"},
-                      {"25000", "$250"},
-                      {"50000", "$500"}
-                    ]
-                  }>
-                    <button type="button" phx-click="set_drawer_amount" phx-value-cents={cents}>
-                      {label}
-                    </button>
-                  </li>
-                </ul>
-              </div>
             </div>
 
             <button
               :if={@can_lend && lendable?(@profile)}
+              id="drawer-add"
               type="button"
               phx-click="drawer_support"
-              class="btn btn-primary w-full"
+              class="btn btn-primary w-full min-h-10 h-auto py-2 whitespace-normal"
             >
-              <.icon name="hero-heart" class="size-4" /> {gettext("Support")} {@profile.borrower_name}
+              <.icon name="hero-shopping-cart" class="size-4" /> {gettext("Add to basket")} · {money(
+                String.to_integer(@amount),
+                "USD",
+                @locale
+              )}
             </button>
             <.link
               :if={!@can_lend && lendable?(@profile)}
-              href={~p"/login"}
-              class="btn btn-primary w-full"
+              id="drawer-sign-in"
+              href={KivaWeb.LoanReturn.login_path(@profile.loan.slug, @options)}
+              class="btn btn-primary w-full min-h-11 h-auto py-2 whitespace-normal"
             >
               <.icon name="hero-heart" class="size-4" /> {gettext("Support")} {@profile.borrower_name}
             </.link>
 
             <.link
-              navigate={~p"/loans/#{@profile.loan.slug}"}
+              id="drawer-full-loan"
+              navigate={KivaWeb.LoanReturn.loan_path(@profile.loan.slug, @options)}
               class="block text-center text-sm text-base-content/60 hover:text-primary"
             >
               {gettext("View full loan page")} →

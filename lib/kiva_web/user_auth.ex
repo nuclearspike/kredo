@@ -9,17 +9,72 @@ defmodule KivaWeb.UserAuth do
   import Plug.Conn
   import Phoenix.Controller
 
-  alias Kiva.Accounts
+  use Gettext, backend: KivaWeb.Gettext
 
-  @doc "Log in a user: renew the session, store the id, redirect to their home."
-  def log_in_user(conn, user) do
+  alias Kiva.{Accounts, Lending, Localization}
+  alias KivaWeb.LoanReturn
+
+  @doc "Renew the session and resolve the destination for the authenticated role."
+  def log_in_user(conn, user, params \\ %{}) do
+    {conn, path, locale} = destination(conn, user, params)
+
     conn
     |> renew_session()
     |> put_session(:user_id, user.id)
-    |> put_session(:locale, user.default_locale_code || Kiva.Localization.default_locale())
+    |> put_session(:locale, locale)
     |> put_session(:live_socket_id, "users_sessions:#{user.id}")
-    |> redirect(to: signed_in_path(user))
+    |> redirect(to: path)
   end
+
+  defp destination(conn, %{role: "lender"}, %{"loan" => _} = params) do
+    locale = conn.assigns.locale
+    opts = LoanReturn.options(params)
+    slug = LoanReturn.slug(params)
+
+    # Check again after authentication. Even a closed listing has a public
+    # status to show, but a draft or withdrawn listing must not be disclosed.
+    if slug && Lending.public_loan?(slug) do
+      {conn, LoanReturn.loan_path(slug, opts), locale}
+    else
+      {put_flash(conn, :error, gettext("Loan not found.")), LoanReturn.results_path(opts), locale}
+    end
+  end
+
+  defp destination(conn, user, _params) do
+    locale = user.default_locale_code || Localization.default_locale()
+
+    message =
+      Gettext.with_locale(KivaWeb.Gettext, locale, fn ->
+        gettext("Welcome back, %{name}", name: user.display_name || user.email)
+      end)
+
+    {put_flash(conn, :info, message), signed_in_path(user), locale}
+  end
+
+  # A lost session invalidates the old form. Reject its POST, then let the
+  # visitor review the same public choice with a fresh CSRF token.
+  def protect_browser(%{method: "POST", request_path: "/login"} = conn, opts) do
+    protect_from_forgery(conn, opts)
+  rescue
+    Plug.CSRFProtection.InvalidCSRFTokenError ->
+      query = conn.query_params
+      login = LoanReturn.login_path(LoanReturn.slug(query), LoanReturn.options(query))
+
+      locale = Localization.normalize(get_session(conn, :locale))
+
+      message =
+        Gettext.with_locale(KivaWeb.Gettext, locale, fn ->
+          gettext("Your session expired. Please sign in again.")
+        end)
+
+      conn
+      |> put_flash(:error, message)
+      |> put_status(:see_other)
+      |> redirect(to: login)
+      |> halt()
+  end
+
+  def protect_browser(conn, opts), do: protect_from_forgery(conn, opts)
 
   def log_out_user(conn) do
     conn

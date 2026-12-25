@@ -42,17 +42,73 @@ defmodule Kiva.AI do
 
   def get_action_preview!(id), do: Repo.get!(ActionPreview, id)
 
-  def mark_preview_confirmed(%ActionPreview{} = p) do
-    p
-    |> ActionPreview.changeset(%{confirmed_at: now()})
-    |> Repo.update!()
+  @doc "Consume one proposal. A retry reads the receipt committed with the first execution."
+  def confirm_preview(conversation_id, actor, id),
+    do: decide(conversation_id, actor, id, :confirm)
+
+  def cancel_preview(conversation_id, actor, id),
+    do: decide(conversation_id, actor, id, :cancel)
+
+  defp decide(conversation_id, actor, id, decision) do
+    {:ok, result} =
+      Repo.transaction(fn ->
+        row =
+          Repo.one(
+            from p in ActionPreview,
+              join: c in Conversation,
+              on: c.id == p.ai_conversation_id,
+              where: p.id == ^id and c.id == ^conversation_id,
+              select: {p, c.user_id, c.actor_role},
+              lock: "FOR UPDATE"
+          )
+
+        owner = actor && actor.id
+        role = if actor, do: actor.role, else: "public"
+
+        case row do
+          {preview, ^owner, ^role} -> apply_decision(preview, actor, decision)
+          _ -> {:error, :preview_unavailable}
+        end
+      end)
+
+    result
   end
 
-  def mark_preview_executed(%ActionPreview{} = p) do
-    p
-    |> ActionPreview.changeset(%{executed_at: now()})
-    |> Repo.update!()
+  defp apply_decision(%{executed_at: at, preview: %{"receipt" => receipt}}, _, :confirm)
+       when not is_nil(at), do: {:ok, receipt}
+
+  defp apply_decision(%{executed_at: at}, _, _) when not is_nil(at),
+    do: {:error, :preview_unavailable}
+
+  defp apply_decision(%{preview: %{"closed" => true}}, _, _),
+    do: {:error, :preview_unavailable}
+
+  defp apply_decision(p, _, :cancel) do
+    save_decision(p, %{preview: Map.merge(p.preview, %{"closed" => true, "cancelled" => true})})
+    :ok
   end
+
+  defp apply_decision(p, actor, :confirm) do
+    case Kiva.Commands.execute(p.command_key, actor, p.preview["params"] || %{}) do
+      {:ok, result} ->
+        receipt = Map.new(result, fn {key, value} -> {to_string(key), value} end)
+        time = now()
+
+        save_decision(p, %{
+          confirmed_at: time,
+          executed_at: time,
+          preview: Map.put(p.preview, "receipt", receipt)
+        })
+
+        {:ok, receipt}
+
+      {:error, _} = failure ->
+        save_decision(p, %{confirmed_at: now(), preview: Map.put(p.preview, "closed", true)})
+        failure
+    end
+  end
+
+  defp save_decision(p, changes), do: p |> ActionPreview.changeset(changes) |> Repo.update!()
 
   def list_tool_calls(conversation_id) do
     Repo.all(

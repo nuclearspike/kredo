@@ -30,6 +30,7 @@ defmodule KivaWeb.PortfolioLive do
      assign(socket,
        page_title: gettext("My impact"),
        summary: summary,
+       latest: Kiva.Notifications.latest_for_lender(uid),
        facets: Portfolio.filter_facets(uid, socket.assigns.locale),
        repaid_pct: repaid_percent(summary),
        max_sector: max_sector_count(summary.sectors)
@@ -396,6 +397,10 @@ defmodule KivaWeb.PortfolioLive do
       live_chat={true}
       page="portfolio"
     >
+      <.basket_receipt
+        :if={Phoenix.Flash.get(@flash, :contribution)}
+        receipt={Phoenix.Flash.get(@flash, :contribution)}
+      />
       <%!-- Empty portfolio: a warm invitation instead of a dashboard of zeros. --%>
       <div :if={@summary.count == 0}>
         <div class="flex items-center gap-3">
@@ -472,7 +477,7 @@ defmodule KivaWeb.PortfolioLive do
             <div class="flex flex-wrap gap-x-10 gap-y-4 mt-8">
               <div>
                 <div class="font-display text-3xl font-semibold">{num(@summary.count, @locale)}</div>
-                <div class="text-sm text-secondary-content/70">{gettext("Loans supported")}</div>
+                <div class="text-sm text-secondary-content/70">{gettext("Contributions")}</div>
               </div>
               <div>
                 <div class="font-display text-3xl font-semibold">
@@ -547,25 +552,18 @@ defmodule KivaWeb.PortfolioLive do
         </p>
       </section>
 
-      <%!-- The page's one action: money that came back is ready to go out again. --%>
       <section
-        :if={@summary.count > 0 and @summary.available_to_relend_cents > 0}
-        class="rounded-2xl border border-primary/25 bg-primary/10 px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center gap-4 mt-4"
+        :if={@summary.count > 0}
+        id="portfolio-update"
+        class="rounded-2xl border border-primary/25 bg-primary/5 px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center gap-4 mt-4"
       >
-        <div class="grid size-11 shrink-0 place-items-center rounded-full bg-primary/15 text-primary">
-          <.icon name="hero-arrow-path" class="size-5" />
+        <div :if={@latest} id="latest-change" class="min-w-0 flex-1">
+          <h2 class="font-display text-xl font-semibold text-secondary mb-1">
+            {gettext("Latest change")}
+          </h2>
+          <.notification note={@latest} locale={@locale} on_portfolio />
         </div>
-        <div class="flex-1">
-          <p class="font-display text-lg sm:text-xl font-semibold text-secondary">
-            {gettext("%{amount} ready to relend",
-              amount: money(@summary.available_to_relend_cents, "USD", @locale)
-            )}
-          </p>
-          <p class="text-sm text-base-content/70">
-            {gettext("Repayments have come back to you — put them to work for another borrower.")}
-          </p>
-        </div>
-        <.link navigate={~p"/loans"} class="btn btn-primary rounded-full">
+        <.link navigate={~p"/loans"} class="btn btn-primary rounded-full self-start sm:self-center">
           {gettext("Find a borrower")} <.icon name="hero-arrow-right" class="size-4" />
         </.link>
       </section>
@@ -917,7 +915,10 @@ defmodule KivaWeb.PortfolioLive do
           {gettext("Loans you've touched")}
         </h2>
 
-        <div class="flex flex-wrap items-center gap-2 mt-4">
+        <div
+          id="portfolio-controls"
+          class="flex flex-wrap items-center gap-2 mt-4 [&_select]:max-w-full [&_select]:h-10 [&_button]:h-10"
+        >
           <form id="portfolio-filters" phx-change="filter" phx-submit="filter" class="contents">
             <select
               name="status"
@@ -976,8 +977,8 @@ defmodule KivaWeb.PortfolioLive do
             </select>
           </form>
 
-          <div class="flex items-center gap-1.5 ms-auto">
-            <span class="text-xs uppercase tracking-wide text-base-content/50">
+          <div id="portfolio-groups" class="flex flex-wrap max-w-full items-center gap-1.5 sm:ms-auto">
+            <span class="max-sm:w-full text-xs uppercase tracking-wide text-base-content/50">
               {gettext("Group by")}
             </span>
             <button
@@ -1113,14 +1114,14 @@ defmodule KivaWeb.PortfolioLive do
                   {gettext("Repaid to you")} <b>{money(item.returned_cents, "USD", @locale)}</b>
                 </p>
                 <span
-                  :if={item.progress.total_count > 0}
+                  :if={item.progress && item.progress.total_count > 0}
                   class="text-xs tabular-nums text-base-content/55"
                 >
                   {item.progress.paid_count}/{item.progress.total_count} {gettext("repayments")}
                 </span>
               </div>
               <div
-                :if={item.progress.total_count > 0}
+                :if={item.progress && item.progress.total_count > 0}
                 class="h-1.5 rounded-full bg-primary/10 overflow-hidden mt-2"
               >
                 <div

@@ -12,6 +12,20 @@ defmodule Kiva.Money do
   @doc "The lending increment: $25 in cents."
   def lend_unit_cents, do: @lend_unit_cents
 
+  @doc "Only omission requests the default unit. Never turn an invalid entry into a lend."
+  def lend_amount(params) do
+    case Map.get(params, "amount_cents", Map.get(params, :amount_cents, @lend_unit_cents)) do
+      value when is_binary(value) ->
+        case Integer.parse(value) do
+          {cents, ""} -> cents
+          _ -> nil
+        end
+
+      value ->
+        value
+    end
+  end
+
   @doc "True for a positive whole multiple of the $25 unit."
   def valid_lend_amount?(cents) when is_integer(cents),
     do: cents > 0 and rem(cents, @lend_unit_cents) == 0

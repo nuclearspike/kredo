@@ -835,23 +835,7 @@ if lender && not Kiva.Repo.exists?(from l in "lendings", where: l.user_id == ^le
   end
 end
 
-IO.puts("== Seeding repayment progress (close the loop) ==")
-
-case Kiva.Repo.get_by(Kiva.Lending.Loan, slug: "rosa-weaving-second-loan") do
-  nil ->
-    :ok
-
-  rosa ->
-    loan = Kiva.Repo.preload(rosa, repayment_schedule: :items)
-
-    paid =
-      loan.repayment_schedule && Enum.count(loan.repayment_schedule.items, &(&1.status == "paid"))
-
-    if loan.repayment_schedule && paid == 0 do
-      Kiva.Lending.record_repayment(rosa.id)
-      Kiva.Lending.record_repayment(rosa.id)
-    end
-end
+# Rosa's schedule is a plan until the partner releases funds and the loan enters repayment.
 
 IO.puts("== Seeding encouragement message ==")
 

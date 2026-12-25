@@ -7,6 +7,73 @@ from product docs, `inferred` = derived.
 Stack: Elixir 1.19 / Phoenix 1.8 / LiveView / Ecto / Postgres 17 / Absinthe.
 DB connects to the local Postgres `/tmp` socket as `$USER` (see `config/dev.exs`).
 
+## 2026-12-16 · Partners reconcile daily receipts · `observed`
+
+[Command tests](test/kiva/daily_repayments_test.exs) · [LiveView tests](test/kiva_web/live/daily_repayments_live_test.exs) · [Browser check](test/browser/repayments.mjs)
+
+- Ana sees the next unpaid installment per active loan. The workspace separates today, overdue and future payments by UTC date. Totals keep each currency separate. Search covers the visible loan title, borrower name, loan slug and borrower reference.
+- No payment starts selected. The partner can record one exception, choose receipts across pages, or attest to one displayed page. Preview and confirmation take two actions after selection. A future row has no payment action.
+- `Kiva.Commands.preview/3` checks the exact receipts. A signed preview binds the account, partner and terms for 15 minutes. Confirmation rechecks the assignment and uses `record_repayment` for each receipt. Each loan lock protects one payment, its notices and its audit. Failed rows retain their original facts in the open LiveView. A full reload starts a fresh selection.
+- The command test confirmed 1,992 synthetic receipts in one batch. The two-tab tests preserved the next installment and the failed receipt. A date change required a new selection. No stale retry produced another notice, payment or success audit.
+- A read-only sample covered 77,999 non-draft loans for one local demo partner. The first and last pages took 74 ms and 41 ms for 2,357 overdue installments. The search for Rosa took 504 ms. These samples describe one local run.
+- Two test fixtures took locks on the same sector and Spanish locale in opposite orders. Both now create the sector first. All 373 tests passed with the original seed `682893` and with `mix precommit`.
+- `mix test.repayments` builds the assets and runs the browser check against an isolated test transaction. It uses Node, Playwright and headless Chromium. The check uses 1,992 payments due today. It verifies a multi-page preview, cancel, two tabs, a partial result, retry, return and reentry. The closed mobile menu no longer intercepts the workspace link. The 11 control groups passed at 1,160 CSS pixels and at 320 pixels with 125% text in German.
+- The Mac rejected the standalone Tailwind 4.1.12 executable with an invalid signature. The disposable build used the same npm CLI version. Its two temporary daisyUI plugin copies exported their default functions via CommonJS. The repository retains the original plugins. No project dependency or host security setting changed.
+- The maintained LSSD check passed syntax and references. The same 98 experiment and recipe errors remain. Command discovery, seven LocalCode conflicts, path coverage and the absent UX manifest remain open. No practitioner or native speaker validated this case. No other AI review or Council ran under the owner's iteration rule.
+
+## 2026-12-16 · Staff and partners correct the same application · `observed`
+
+[Version tests](test/kiva/application_corrections_test.exs) · [LiveView tests](test/kiva_web/live/application_correction_live_test.exs)
+
+- The partner sees the borrower, reason and assigned correction. The same draft accepts edits and retains fields on failure. The checklist uses the submission rules. A demo risk placeholder never claims partner review. The borrower sees progress without the note.
+- Staff see both queues before analytics, exact totals and the oldest request in UTC. The application links to its translations. A reviewer who rejects a translation must supply a reason and owns its correction. The reviewer can return a changed translation for another verdict. No separate reviewer role is necessary.
+- The commands lock the loan before the decision. The listing round changes on submission and translation revision. Omitted review numbers refer only to version one. Translation decisions cover all six source fields and the language. A change to the amount alone preserves those decisions. Publication still requires all five locales. Each correction retains its original text, reviewer, owner and reason.
+- The local demo has 1,100,205 loans. Both aggregate checksums across all 22 prior columns matched before and after the migrations. The isolated database passed rollback, reapply and repeat. No development records required a reset.
+- On this machine, the initial first and last translation pages took 10,123 ms and 3,839 ms. The index and bounded queries reduced those samples to 313 ms and 218 ms for the same 677,769 eligible items. These local samples do not predict future latency.
+- `mix precommit` passed all 362 tests. Eleven new tests cover corrections and recovery.
+- The browser used an isolated PostgreSQL database, demo accounts, local assets and headless Chromium. The test reached application 103 and translation 106. The partner opened the correction from a notice, recovered invalid fields, saved, resumed and submitted. An old tab failed to publish. The reviewer rejected Spanish, corrected it, reviewed all translations and published. Rosa and all five public locales showed the new loan. The completed request had no further edit action.
+- At 125% text the staff controls fit 320, 390 and 1280 CSS pixels. All five partner locales fit 320 pixels. Native speakers and practitioners have yet to validate the text and the journey.
+- The maintained LSSD check passed syntax and references. It retained 83 prior experiment errors, 15 prior recipe errors and the command discovery gap. LocalCode reported seven prior conflicts after removal of two duplicate commands. The central contracts lack path coverage in that tool. No stored UX manifest exists. No other AI review or Council ran under the iteration rule.
+
+## 2026-12-15 · Rosa and the lender see the same loan · `observed`
+
+[Shared loan tests](test/kiva_web/live/shared_loan_facts_test.exs) · [Notice tests](test/kiva_web/live/notifications_live_test.exs)
+
+- Rosa sees the newest loan, the release date, payment history and the next installment only during active repayment. Early release keeps the loan open to contributions. The final payment removes the next date. One action reveals older loans. No sender identity appears.
+- The partner queue and loan page use the same date and installment. The command checks the actor, loan and installment again under the loan lock. A stale tab cannot pay a second installment. The demo clock can still advance a future installment.
+- The linked borrower and each distinct lender receive one event per change. Each lender sees only their own share. The share equals the change in cumulative repayments with rounding per contribution. My impact and chat show cumulative amounts. The nullable API field `available_to_relend_cents` now returns null. The demo has no balance ledger.
+- Tasks and news have separate sections. The connected feed records only the visible page. The portal records only its displayed update. Old notices keep their original fields. The app infers no absent loan or share.
+- Migration `20261216052229` passed a rollback and repeat in the test database. The local `kiva_dev` database had the previous 22 migrations. After the additive migration, the ordered digest of all original fields matched across 110,474 notices. The unread count stayed at 60,247. No seed reset ran.
+- The final disposable browser build matched all 37 changed files under `lib`, `test` and `priv`. The temporary build adapted the two vendor exports for the local Tailwind CLI. No project dependency changed.
+- A headless Chromium test covered early release at 75%, full funding, a $100 final installment, a stale partner tab and the lender’s $25 share. The test verified one payment audit and one change per recipient. A separate case reproduced the previous demo state. Both views showed five of eight payments and $593.75 repaid. Neither view claimed another payment was due.
+- The browser verified 132 notices across five pages. Tests at 360 pixels and 125% text found overflow in the German heading and portfolio controls. After the repair, all five locales fit. The nine adjacent controls had equal heights.
+- `mix precommit` passed all 351 tests. All 26 new phrases and their placeholders passed the catalog check. Both YAML files parsed. `git diff --check` passed.
+- The maintained LSSD check still reports 98 prior errors and no command records. LocalCode reports nine duplicate definitions, down from ten after the duplicate repayment declaration was removed. Coverage gaps remain for the central contracts. The owner’s QA rule excluded other AI reviews. No practitioner validation or release took place.
+
+## 2026-12-15 · Return to Rosa after sign-in · `observed`
+
+[Sign-in tests](test/kiva_web/live/loan_sign_in_test.exs) · [Demo steps](docs/DEMO.md#run-the-local-walkthrough)
+
+- The drawer, profile and header retain the chosen loan. The demo buttons submit credentials in one step. Only a lender returns to the loan. The selection preserves the current language, search filters and a valid amount. The account default stays unchanged.
+- A stale form requires a fresh submission. Sign-in creates no basket entry, proposal or contribution. A closed public loan stays visible. A private or absent loan returns the lender to results. Home features only eligible loans.
+- The browser walk covered all four demo accounts, both sign-in routes, rejection, retry, exit, a competing lender and a language change. It exposed a clipped mobile menu, a drawer overlap and a lost choice on language change. The final checks passed in all five locales. A test that waited for all animations stalled. The operator stopped only that test browser. The repeat checked the drawer position directly and passed.
+- The disposable build used the project versions of Tailwind and esbuild. The browser candidate matched the changed application, catalog and test files. The translation check verified all ten new messages and their placeholders. `mix precommit` passed all 343 tests, including nine new tests.
+- The maintained LSSD check still reports the same 98 errors and no command records. LocalCode still reports ten definition conflicts and gaps in central contract coverage. The owner’s QA rule excluded other AI review lanes. No practitioner validation or release took place.
+
+## 2026-12-14 · Rosa’s last $25 · `observed`
+
+[Contribution tests](test/kiva/contribution_test.exs) · [LiveView tests](test/kiva_web/live/contribution_live_test.exs)
+
+- One lender can choose an exact amount and confirm once. The loan, portfolio, optional team credit, notices and audit use the same transaction. A request above the gap fails. A smaller amount needs fresh consent.
+- The basket retains each rejected request. The receipt shows only accepted amounts. Chat binds each proposal to its conversation and actor. A retry returns the prior receipt.
+- The browser tests covered the drawer, page, chat, basket, portfolio and notice. Eight races for a final $25 each produced one winner. Simultaneous chat and checkout retries also passed.
+- Two portfolio fixtures now leave space for their final contribution. A first full run exposed two sandbox queue drops after 109 ms and 143 ms. The test pool now uses a 1,000 ms queue target. Application settings stay unchanged.
+- The final `mix precommit` run passed all 334 tests, including 14 new tests. The five catalogs contain all 16 new messages with the expected placeholders.
+- The loan lifecycle contract now owns `complete_demo_lend`. LocalCode reports 10 other definition conflicts and lacks directory coverage for the central models. The maintained checker reports the same 98 errors as before this change. These checks provide no release approval.
+- The owner’s QA rule excludes other AI review lanes. The first-person text has `model_synthesis` provenance. A real lender has yet to validate it.
+
+## Original build record
+
 **Status: all phases 0–8 complete.** `mix test` → 104 tests, 0 failures;
 `mix compile --warnings-as-errors` clean; `mix ecto.reset` rebuilds the full
 schema + seeds from scratch. See per-phase `Verified` blocks below.

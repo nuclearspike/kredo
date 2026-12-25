@@ -22,11 +22,30 @@ defmodule Kiva.Commands.Eligibility do
   @spec check(String.t(), term(), map()) :: :ok | {:error, term()}
 
   # The acting partner must own the draft loan they are editing/submitting.
-  def check("partner_owns_draft", %{managed_partner_id: pid}, params) when not is_nil(pid) do
+  def check("partner_owns_draft", %{managed_partner_id: pid} = actor, params)
+      when not is_nil(pid) do
     case Repo.get(Loan, draft_id(params)) do
-      %Loan{partner_id: ^pid} -> :ok
-      nil -> {:error, :draft_not_found}
-      _ -> {:error, :not_owner}
+      %Loan{partner_id: ^pid} = draft ->
+        cond do
+          !LoanApplications.editable?(draft, actor) ->
+            {:error, :draft_unavailable}
+
+          params["review_round"] && revision_number(params["review_round"]) != draft.review_round ->
+            {:error, :stale_review}
+
+          params["borrower_id"] && draft.borrower_id &&
+              int(params["borrower_id"]) != draft.borrower_id ->
+            {:error, :not_owner}
+
+          true ->
+            :ok
+        end
+
+      nil ->
+        {:error, :draft_not_found}
+
+      _ ->
+        {:error, :not_owner}
     end
   end
 
@@ -46,9 +65,16 @@ defmodule Kiva.Commands.Eligibility do
 
   def check("partner_review_complete", _actor, params) do
     case Repo.get(Loan, loan_id(params)) do
-      %Loan{status: s} when s in ["submitted_to_staff", "staff_review"] -> :ok
-      nil -> {:error, :loan_not_found}
-      _ -> {:error, :not_submitted_for_review}
+      %Loan{status: s, review_round: round} when s in ["submitted_to_staff", "staff_review"] ->
+        if revision_number(Map.get(params, "review_round", 1)) == round,
+          do: :ok,
+          else: {:error, :stale_review}
+
+      nil ->
+        {:error, :loan_not_found}
+
+      _ ->
+        {:error, :not_submitted_for_review}
     end
   end
 
@@ -81,18 +107,8 @@ defmodule Kiva.Commands.Eligibility do
     end
   end
 
-  # Lend/basket amounts come in whole $25 units; an omitted or unparseable
-  # amount falls back to the handler default ($25), so it passes.
   def check("lend_amount_valid", _actor, params) do
-    case lend_amount_cents(params) do
-      nil ->
-        :ok
-
-      cents ->
-        if Kiva.Money.valid_lend_amount?(cents),
-          do: :ok,
-          else: {:error, :amount_not_in_25_dollar_units}
-    end
+    Loan.check_amount(Repo.get(Loan, loan_id(params)), Kiva.Money.lend_amount(params))
   end
 
   # --- target exists ---------------------------------------------------
@@ -151,48 +167,82 @@ defmodule Kiva.Commands.Eligibility do
 
   # --- the target is in a state where the action means something -------
 
-  # Repaying a loan with nothing outstanding would either crash or invent an
-  # installment. The context reports the same states; asking first lets the
-  # preview say so before anyone confirms.
-  def check("loan_has_repayment_due", _actor, params) do
-    case Repo.get(Loan, loan_id(params)) do
-      nil ->
-        {:error, :loan_not_found}
+  def check("notification_page_valid", _actor, params) do
+    ids = params["ids"] || params[:ids]
 
-      loan ->
-        due? =
-          Repo.exists?(
-            from i in Kiva.Lending.RepaymentScheduleItem,
-              join: s in Kiva.Lending.RepaymentSchedule,
-              on: s.id == i.repayment_schedule_id,
-              where: s.loan_id == ^loan.id and i.status == "scheduled"
-          )
+    if is_list(ids) and length(ids) in 1..30 and Enum.all?(ids, &(is_integer(&1) and &1 > 0)),
+      do: :ok,
+      else: {:error, :invalid_page}
+  end
 
-        if due?, do: :ok, else: {:error, :no_repayment_due}
+  def check("partner_receipts", actor, params) do
+    with :ok <- current_payment_actor(actor), do: Kiva.Commands.RepaymentBatch.check(params)
+  end
+
+  def check("loan_has_repayment_due", actor, params) do
+    with :ok <- current_payment_actor(actor),
+         %Loan{} = loan <- payment_loan(params) do
+      loan
+      |> Repo.preload(repayment_schedule: :items)
+      |> Kiva.Lending.check_repayment(actor, params["installment_id"] || params[:installment_id])
+    else
+      nil -> {:error, :loan_not_found}
+      error -> error
     end
   end
 
-  # Money reaches a borrower once.
-  #
-  # Full funding is deliberately NOT required. Field partners routinely disburse
-  # before a loan finishes raising and are repaid by the crowd afterwards, which
-  # is why the model carries a direct_disbursal_pending state at all. The loan
-  # page offers this action on exactly the same condition: nothing disbursed yet.
-  def check("loan_awaiting_disbursal", _actor, params) do
-    case Repo.get(Loan, loan_id(params)) do
-      nil -> {:error, :loan_not_found}
-      %Loan{disbursed_at: nil} -> :ok
-      %Loan{} -> {:error, :already_disbursed}
+  # A field partner may release the funds before the crowd reaches the goal.
+  def check("loan_awaiting_disbursal", actor, params) do
+    case payment_loan(params) do
+      nil ->
+        {:error, :loan_not_found}
+
+      %Loan{disbursed_at: nil} = loan ->
+        if Kiva.Lending.can_disburse?(actor, loan),
+          do: :ok,
+          else: {:error, :disbursal_unavailable}
+
+      %Loan{} ->
+        {:error, :already_disbursed}
     end
   end
 
   def check("translation_awaiting_review", _actor, params) do
-    case Kiva.Translation.review_state(params["lc_entity_type"], int(params["lc_id"])) do
-      :awaiting -> :ok
-      :decided -> {:error, :translation_already_reviewed}
-      :missing -> {:error, :translation_not_found}
-      :unknown_entity_type -> {:error, :unknown_entity_type}
+    Kiva.Translation.check_review(
+      params["lc_entity_type"],
+      int(params["lc_id"]),
+      revision_number(Map.get(params, "version", 1))
+    )
+  end
+
+  def check("assigned_translation", actor, params) do
+    if is_map(params["revision"]) do
+      Kiva.Translation.check_revision(
+        int(params["lc_id"]),
+        revision_number(params["version"]),
+        actor
+      )
+    else
+      {:error, :invalid_revision}
     end
+  end
+
+  def check("translation_rejectable", actor, %{"lc_entity_type" => "loan"} = params) do
+    with :ok <- check("reason_present", actor, params) do
+      Kiva.Translation.check_rejection(
+        int(params["lc_id"]),
+        revision_number(Map.get(params, "version", 1))
+      )
+    end
+  end
+
+  def check("translation_rejectable", actor, params),
+    do: check("translation_awaiting_review", actor, params)
+
+  def check("reason_present", _actor, params) do
+    if is_binary(params["reason"]) and String.trim(params["reason"]) != "",
+      do: :ok,
+      else: {:error, :missing_reason}
   end
 
   def check("message_awaiting_moderation", _actor, params) do
@@ -238,16 +288,37 @@ defmodule Kiva.Commands.Eligibility do
 
   def check(name, _actor, _params), do: {:error, {:unknown_eligibility_check, name}}
 
-  defp lend_amount_cents(params) do
-    case params["amount_cents"] || params[:amount_cents] do
-      v when is_binary(v) ->
-        case Integer.parse(v) do
-          {i, _} -> i
-          :error -> nil
-        end
+  # A workspace can outlive the partner assignment it opened with.
+  defp current_payment_actor(%{role: role}) when role in ~w(staff admin), do: :ok
 
-      v ->
-        v
+  defp current_payment_actor(%Kiva.Accounts.User{
+         role: "partner",
+         id: id,
+         managed_partner_id: pid
+       })
+       when is_integer(id) and is_integer(pid) do
+    if Repo.exists?(
+         from u in Kiva.Accounts.User,
+           where: u.id == ^id and u.role == "partner" and u.managed_partner_id == ^pid
+       ), do: :ok, else: {:error, :wrong_partner}
+  end
+
+  defp current_payment_actor(_), do: {:error, :wrong_partner}
+
+  defp payment_loan(params) do
+    case Ecto.Type.cast(:id, loan_id(params)) do
+      {:ok, id} when is_integer(id) and id > 0 and id <= 9_223_372_036_854_775_807 ->
+        Repo.get(Loan, id)
+
+      _ ->
+        nil
+    end
+  end
+
+  defp revision_number(value) do
+    case Ecto.Type.cast(:integer, value) do
+      {:ok, n} when is_integer(n) -> n
+      _ -> nil
     end
   end
 

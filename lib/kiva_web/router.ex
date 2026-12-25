@@ -10,7 +10,7 @@ defmodule KivaWeb.Router do
     plug :fetch_session
     plug :fetch_live_flash
     plug :put_root_layout, html: {KivaWeb.Layouts, :root}
-    plug :protect_from_forgery
+    plug :protect_browser
     plug :put_secure_browser_headers
     plug :fetch_current_user
     plug KivaWeb.Plugs.SetLocale

@@ -1,5 +1,63 @@
 version: 0.1.0
 commands:
+  add_loan_to_basket:
+    risk: low
+    actors: [lender]
+    required_inputs: [loan_id]
+    optional_inputs: [amount_cents]
+    confirmation_required: false
+    eligibility: [loan_fundraising, lend_amount_valid]
+    side_effects: [upsert_basket_item, audit_event]
+
+  remove_loan_from_basket:
+    risk: low
+    actors: [lender]
+    required_inputs: [loan_id]
+    confirmation_required: false
+    side_effects: [remove_basket_item, audit_event]
+
+  complete_demo_lend:
+    risk: medium
+    actors: [lender]
+    required_inputs: [loan_id]
+    optional_inputs: [amount_cents, team_id]
+    confirmation_required: true
+    eligibility: [loan_fundraising, lend_amount_valid]
+    side_effects: [create_lending, increment_funding, maybe_credit_team, maybe_notify_borrower, maybe_notify_lenders, audit_event]
+
+  record_disbursal:
+    risk: medium
+    actors: [partner, staff, admin]
+    required_inputs: [loan_id]
+    confirmation_required: false
+    eligibility: [loan_awaiting_disbursal]
+    side_effects: [advance_disbursal_status, stamp_disbursed_at, notify_borrower, notify_loan_lenders, audit_event]
+
+  record_repayment:
+    risk: medium
+    actors: [partner, staff, admin]
+    required_inputs: [loan_id, installment_id]
+    confirmation_required: false
+    eligibility: [loan_has_repayment_due]
+    side_effects: [mark_item_paid, maybe_complete_loan, notify_borrower, notify_loan_lenders, audit_event]
+
+  record_repayments_bulk:
+    risk: medium
+    actors: [partner]
+    required_inputs: [payments]
+    preview_required: true
+    confirmation_required: true
+    eligibility: [partner_receipts]
+    side_effects: [record_repayment, audit_event]
+
+  read_notifications:
+    risk: low
+    actors: [lender, partner, staff, admin, borrower]
+    required_inputs: [ids]
+    confirmation_required: false
+    eligibility: [notification_page_valid]
+    side_effects: [mark_visible_read, audit_event]
+
   set_locale:
     risk: low
     actors: [public, borrower, lender, partner, staff, admin]
@@ -38,6 +96,24 @@ commands:
     confirmation_required: false
     side_effects: [update_draft_field, audit_event]
 
+  save_loan_draft:
+    risk: low
+    actors: [partner]
+    required_inputs: [loan_draft_id]
+    confirmation_required: false
+    eligibility_checks: [partner_owns_draft, partner_owns_borrower]
+    side_effects: [update_draft_fields, update_loan_lc_source]
+
+  request_loan_changes:
+    risk: medium
+    actors: [staff, admin]
+    required_inputs: [loan_id, reason]
+    optional_inputs: [review_round] # Omission addresses only the first submission.
+    preview_required: false
+    confirmation_required: false
+    eligibility_checks: [partner_review_complete, reason_present]
+    side_effects: [change_status_to_changes_requested, audit_event]
+
   submit_loan_for_review:
     risk: high
     actors: [partner]
@@ -47,10 +123,31 @@ commands:
     eligibility_checks: [draft_complete, partner_owns_draft, required_lc_source_exists]
     side_effects: [change_status_to_submitted, create_staff_review_task, create_translation_jobs, audit_event]
 
+  reject_translation:
+    risk: low
+    actors: [staff, admin]
+    required_inputs: [lc_entity_type, lc_id]
+    optional_inputs: [version, reason] # A loan requires a reason. A missing version means 1.
+    preview_required: false
+    confirmation_required: false
+    eligibility_checks: [translation_rejectable]
+    side_effects: [mark_translation_rejected, assign_correction, audit_event]
+
+  revise_translation:
+    risk: medium
+    actors: [staff, admin]
+    required_inputs: [lc_id, version, revision]
+    preview_required: false
+    confirmation_required: false
+    eligibility_checks: [assigned_translation]
+    side_effects: [return_translation_for_review, audit_event]
+
   approve_translation:
     risk: medium
     actors: [staff, admin]
     required_inputs: [lc_entity_type, lc_id]
+    optional_inputs: [version] # A missing version means 1.
+    eligibility_checks: [translation_awaiting_review]
     preview_required: false
     confirmation_required: false
     side_effects: [mark_translation_approved, rebuild_read_model, audit_event]
@@ -59,9 +156,10 @@ commands:
     risk: high
     actors: [staff, admin]
     required_inputs: [loan_id]
+    optional_inputs: [review_round]
     preview_required: true
     confirmation_required: true
-    eligibility_checks: [translations_ready_or_fallback_allowed, risk_summary_present, partner_review_complete]
+    eligibility_checks: [partner_review_complete, risk_summary_present, all_locales_translated]
     side_effects: [publish_loan, rebuild_public_read_models, audit_event]
 
   revoke_permission:

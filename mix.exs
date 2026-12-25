@@ -27,7 +27,7 @@ defmodule Kiva.MixProject do
 
   def cli do
     [
-      preferred_envs: [precommit: :test]
+      preferred_envs: [precommit: :test, "test.repayments": :test]
     ]
   end
 
@@ -91,6 +91,12 @@ defmodule Kiva.MixProject do
         "tailwind kiva --minify",
         "esbuild kiva --minify",
         "phx.digest"
+      ],
+      "test.repayments": [
+        "assets.build",
+        "ecto.create --quiet",
+        "ecto.migrate --quiet",
+        "run --no-start scripts/test_repayments.exs"
       ],
       precommit: ["compile --warnings-as-errors", "deps.unlock --unused", "format", "test"]
     ]

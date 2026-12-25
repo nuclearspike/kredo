@@ -32,32 +32,52 @@ defmodule Kiva.Basket do
   @doc "Raw basket items (used by checkout)."
   def raw_items(user_id), do: Repo.all(from b in Item, where: b.user_id == ^user_id)
 
-  @doc """
-  Lend every basket item through the `complete_demo_lend` command, so all gates
-  re-run per item at checkout time. Lent items leave the basket; items whose
-  loan is no longer fundraising stay in it and are returned under `:skipped`
-  for the caller to surface.
-  """
-  def checkout(%Kiva.Accounts.User{} = user) do
-    results =
-      Enum.map(raw_items(user.id), fn item ->
-        case Kiva.Commands.execute("complete_demo_lend", user, %{
-               "loan_id" => item.loan_id,
-               "amount_cents" => item.amount_cents
-             }) do
-          {:ok, _} ->
-            remove(user.id, item.loan_id)
-            {:lent, item}
+  @doc "Only authorize rows and amounts the lender reviewed. Keep failed items intact."
+  def checkout(%Kiva.Accounts.User{} = user), do: checkout(user, raw_items(user.id))
 
-          {:error, _reason} ->
-            {:skipped, item}
+  def checkout(%Kiva.Accounts.User{} = user, snapshot) do
+    results =
+      Enum.map(snapshot, fn item ->
+        result =
+          with_item(user, item, fn saved ->
+            with {:ok, receipt} <-
+                   Kiva.Commands.execute("complete_demo_lend", user, %{
+                     "loan_id" => saved.loan_id,
+                     "amount_cents" => saved.amount_cents
+                   }) do
+              Repo.delete!(saved)
+              {:ok, Map.put(receipt, :loan_id, saved.loan_id)}
+            end
+          end)
+
+        case result do
+          {:ok, receipt} -> {:lent, receipt}
+          {:error, {:ineligible, _, reason}} -> {:skipped, Map.put(item, :reason, reason)}
+          {:error, reason} -> {:skipped, Map.put(item, :reason, reason)}
         end
       end)
 
     %{
-      lent: for({:lent, item} <- results, do: item),
+      lent: for({:lent, receipt} <- results, do: receipt),
       skipped: for({:skipped, item} <- results, do: item)
     }
+  end
+
+  # Take locks in the same order as a basket upsert. A deleted and re-added
+  # item has a new id, even when its loan and amount are identical.
+  def with_item(user, item, fun) do
+    Kiva.Lending.with_locked_loan(item.loan_id, fn _ ->
+      saved =
+        Repo.one(
+          from b in Item,
+            where:
+              b.id == ^item.id and b.user_id == ^user.id and b.loan_id == ^item.loan_id and
+                b.amount_cents == ^item.amount_cents,
+            lock: "FOR UPDATE"
+        )
+
+      if saved, do: fun.(saved), else: {:error, :basket_changed}
+    end)
   end
 
   @doc "Localized basket items for display."
@@ -84,7 +104,16 @@ defmodule Kiva.Basket do
             row -> row.display_name
           end
 
+      problem =
+        case Kiva.Lending.Loan.check_amount(loan, b.amount_cents) do
+          :ok -> nil
+          {:error, reason} -> reason
+        end
+
       %{
+        id: b.id,
+        problem: problem,
+        remaining_cents: Kiva.Lending.Loan.remaining_cents(loan),
         loan_id: loan.id,
         slug: loan.slug,
         title: title,

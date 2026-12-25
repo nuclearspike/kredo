@@ -27,7 +27,28 @@ portfolio activity. English, German, Spanish, French and Dutch are included.
 Use the language menu to change the interface; the demo content is generated,
 and translations have not been certified by native speakers.
 
-[Compare the lender's My impact screen](screenshots/09-lender-my-impact.webp).
+Compare the same loan across three accounts after a repayment.
+
+1. Open the borrower portal. Check the release date and next payment. A plan alone creates no payment obligation.
+2. As the partner, open **Due today** or **Overdue**. Use **Record repayment** for one receipt. **Due later** shows future dates.
+3. As the lender, open **My impact**. Select the loan under **Latest change**. Compare the payment with the borrower portal. The lender sees their own share. The total repaid does not establish a spendable balance.
+
+The [earlier My impact screenshot](screenshots/09-lender-my-impact.webp) predates the change.
+
+Use the partner workspace to record daily repayments.
+
+1. Check each group and its total. Open a group and search for a borrower or loan.
+2. Use **Add receipt** for each payment you received. Only select a whole page if you received every payment on that page.
+3. Select **Preview payments**. Check the borrowers, amounts and dates. **Cancel** keeps your choices.
+4. Select **Confirm payments**. To test a conflict, record one of the same payments in another tab before this step.
+5. Check the accepted count and any old receipts. Remove a stale receipt before you select a different installment for that loan.
+
+Use the same demo loan for each step of an application correction.
+
+1. As the partner, submit a draft. As admin, request a source change with a reason.
+2. As the partner, open **Correct application**, edit the title and submit. The borrower portal shows the next actor.
+3. As admin, select **Review these translations**. Compare Spanish with the original. Reject it with a reason.
+4. Correct the Spanish text. Select **Submit revision**. Review all four translations and publish the same loan.
 
 ## 3. Inspect the engineering (about one minute)
 
@@ -50,10 +71,12 @@ they do not establish production readiness.
 Follow [the README setup](../README.md#running-it), then visit
 `http://127.0.0.1:4100`. Keep the development service on localhost.
 
-- Start signed out: **Loans → a loan**.
-- Choose **Sign in**. Use `borrower@kredo.test`, `lender@kredo.test`,
-  `partner@kredo.test` or `admin@kredo.test`, all with the public demo password
-  `password`. Switch roles by signing out first.
+- Start as a visitor. Open **Loans** and choose a borrower.
+- Choose **Support** in the drawer or **Lend to** on the full page.
+- Select **Lender** on the sign-in page. Check the same borrower, loan and available amount. Sign-in alone creates no contribution.
+- Choose **Lend now** to review the amount. Select **Cancel** to leave the loan unchanged.
+- Use **Back to results** after a search. On small screens, open **Explore** for **My impact**.
+- Sign out before you try another role. Each demo button uses a seeded account. The public demo password is `password`.
 - Use **Developers** for API documentation and the explorer. No real lender
   account, payment method or hosted AI subscription is needed for the basic demo.
 

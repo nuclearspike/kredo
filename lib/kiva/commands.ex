@@ -12,6 +12,7 @@ defmodule Kiva.Commands do
   but return `{:error, {:not_implemented, key}}` on execute.
   """
   alias Kiva.{Audit, Accounts, Localization}
+  alias Kiva.Commands.RepaymentBatch
 
   @registry %{
     "set_locale" => %{
@@ -39,7 +40,16 @@ defmodule Kiva.Commands do
       preview_required: false,
       confirmation_required: false,
       eligibility: ~w(loan_fundraising lend_amount_valid),
-      side_effects: ~w(upsert_basket_item)
+      side_effects: ~w(upsert_basket_item audit_event)
+    },
+    "remove_loan_from_basket" => %{
+      risk: "low",
+      actors: ~w(lender),
+      required: ~w(loan_id),
+      preview_required: false,
+      confirmation_required: false,
+      eligibility: [],
+      side_effects: ~w(remove_basket_item audit_event)
     },
     "complete_demo_lend" => %{
       risk: "medium",
@@ -48,16 +58,36 @@ defmodule Kiva.Commands do
       preview_required: false,
       confirmation_required: true,
       eligibility: ~w(loan_fundraising lend_amount_valid),
-      side_effects: ~w(create_lending increment_funding audit_event)
+      side_effects:
+        ~w(create_lending increment_funding maybe_credit_team maybe_notify_borrower maybe_notify_lenders audit_event)
     },
     "record_repayment" => %{
       risk: "medium",
       actors: ~w(partner staff admin),
-      required: ~w(loan_id),
+      required: ~w(loan_id installment_id),
       preview_required: false,
       confirmation_required: false,
       eligibility: ~w(loan_has_repayment_due),
-      side_effects: ~w(mark_item_paid maybe_complete_loan audit_event)
+      side_effects:
+        ~w(mark_item_paid maybe_complete_loan notify_borrower notify_loan_lenders audit_event)
+    },
+    "record_repayments_bulk" => %{
+      risk: "medium",
+      actors: ~w(partner),
+      required: ~w(payments),
+      preview_required: true,
+      confirmation_required: true,
+      eligibility: ~w(partner_receipts),
+      side_effects: ~w(record_repayment audit_event)
+    },
+    "read_notifications" => %{
+      risk: "low",
+      actors: ~w(lender partner staff admin borrower),
+      required: ~w(ids),
+      preview_required: false,
+      confirmation_required: false,
+      eligibility: ~w(notification_page_valid),
+      side_effects: ~w(mark_visible_read audit_event)
     },
     "post_team_message" => %{
       risk: "low",
@@ -86,7 +116,7 @@ defmodule Kiva.Commands do
       confirmation_required: false,
       eligibility: [],
       side_effects:
-        ~w(simulate_funding record_disbursal record_repayment notify_loan_lenders audit_event)
+        ~w(simulate_funding record_disbursal record_repayment notify_borrower notify_loan_lenders audit_event)
     },
     "set_partner_status" => %{
       risk: "high",
@@ -114,7 +144,7 @@ defmodule Kiva.Commands do
       confirmation_required: false,
       eligibility: ~w(loan_awaiting_disbursal),
       side_effects:
-        ~w(advance_disbursal_status stamp_disbursed_at notify_loan_lenders audit_event)
+        ~w(advance_disbursal_status stamp_disbursed_at notify_borrower notify_loan_lenders audit_event)
     },
     "post_borrower_update" => %{
       risk: "low",
@@ -149,7 +179,7 @@ defmodule Kiva.Commands do
       required: ~w(loan_draft_id),
       preview_required: false,
       confirmation_required: false,
-      eligibility: ~w(partner_owns_draft),
+      eligibility: ~w(partner_owns_draft partner_owns_borrower),
       side_effects: ~w(update_draft_fields update_loan_lc_source)
     },
     "apply_reuse_suggestion" => %{
@@ -175,6 +205,7 @@ defmodule Kiva.Commands do
       risk: "medium",
       actors: ~w(staff admin),
       required: ~w(lc_entity_type lc_id),
+      optional: ~w(version),
       preview_required: false,
       confirmation_required: false,
       eligibility: ~w(translation_awaiting_review),
@@ -201,25 +232,37 @@ defmodule Kiva.Commands do
     "request_loan_changes" => %{
       risk: "medium",
       actors: ~w(staff admin),
-      required: ~w(loan_id),
+      required: ~w(loan_id reason),
+      optional: ~w(review_round),
       preview_required: false,
       confirmation_required: false,
-      eligibility: ~w(partner_review_complete),
+      eligibility: ~w(partner_review_complete reason_present),
       side_effects: ~w(change_status_to_changes_requested audit_event)
     },
     "reject_translation" => %{
       risk: "low",
       actors: ~w(staff admin),
       required: ~w(lc_entity_type lc_id),
+      optional: ~w(version reason),
       preview_required: false,
       confirmation_required: false,
-      eligibility: ~w(translation_awaiting_review),
-      side_effects: ~w(mark_translation_rejected audit_event)
+      eligibility: ~w(translation_rejectable),
+      side_effects: ~w(mark_translation_rejected assign_correction audit_event)
+    },
+    "revise_translation" => %{
+      risk: "medium",
+      actors: ~w(staff admin),
+      required: ~w(lc_id version revision),
+      preview_required: false,
+      confirmation_required: false,
+      eligibility: ~w(assigned_translation),
+      side_effects: ~w(return_translation_for_review audit_event)
     },
     "approve_loan_listing" => %{
       risk: "high",
       actors: ~w(staff admin),
       required: ~w(loan_id),
+      optional: ~w(review_round),
       preview_required: true,
       confirmation_required: true,
       eligibility: ~w(partner_review_complete risk_summary_present all_locales_translated),
@@ -262,7 +305,11 @@ defmodule Kiva.Commands do
          :ok <- check_role(spec, actor, key),
          :ok <- check_required(spec, params),
          :ok <- check_eligibility(spec, actor, params) do
-      {:ok, build_preview(key, spec, actor, params)}
+      preview = build_preview(key, spec, actor, params)
+
+      if key == "record_repayments_bulk",
+        do: RepaymentBatch.preview(actor, preview),
+        else: {:ok, preview}
     end
   end
 
@@ -270,11 +317,58 @@ defmodule Kiva.Commands do
   Execute a command. Re-runs every gate (preview is advisory, not trusted),
   invokes the deterministic handler, and writes an audit event on success.
   """
-  def execute(key, actor, params, _opts \\ []) do
+  def execute(key, actor, params, _opts \\ [])
+
+  # Serialize the eligibility check, version check, effects and audit on the same
+  # loan. A partner edit and a reviewer decision must never pass each other.
+  def execute(key, actor, params, _opts)
+      when key in ~w(save_loan_draft apply_reuse_suggestion submit_loan_for_review approve_loan_listing request_loan_changes) do
+    field =
+      if key in ~w(approve_loan_listing request_loan_changes), do: :loan_id, else: :loan_draft_id
+
+    value = params[Atom.to_string(field)] || params[field]
+
+    case Ecto.Type.cast(:id, value) do
+      {:ok, id} when is_integer(id) ->
+        Kiva.Lending.with_locked_loan(id, fn _ -> execute_command(key, actor, params) end)
+
+      _ ->
+        {:error, {:missing_inputs, [Atom.to_string(field)]}}
+    end
+  end
+
+  def execute(key, actor, params, _opts)
+      when key in ~w(approve_translation reject_translation revise_translation) do
+    type = if key == "revise_translation", do: "loan", else: params["lc_entity_type"]
+
+    with {:ok, id} when is_integer(id) <- Ecto.Type.cast(:id, params["lc_id"]) do
+      {:ok, result} =
+        Kiva.Repo.transaction(fn ->
+          Kiva.Translation.lock_review(type, id)
+          execute_command(key, actor, params)
+        end)
+
+      result
+    else
+      _ -> {:error, {:missing_inputs, ["lc_id"]}}
+    end
+  end
+
+  def execute(key, actor, params, _opts)
+      when key in ~w(complete_demo_lend add_loan_to_basket remove_loan_from_basket record_repayment record_disbursal read_notifications) do
+    # Commit the command audit and the action together, including nested chat and checkout calls.
+    {:ok, result} = Kiva.Repo.transaction(fn -> execute_command(key, actor, params) end)
+    result
+  end
+
+  def execute(key, actor, params, opts), do: execute_command(key, actor, params, opts)
+
+  defp execute_command(key, actor, params, opts \\ []) do
     with {:ok, spec} <- fetch(key),
          :ok <- check_role(spec, actor, key),
          :ok <- check_required(spec, params),
          :ok <- check_eligibility(spec, actor, params),
+         :ok <- check_confirmation(key, actor, params, opts),
          {:ok, result} <- run_handler(key, actor, params) do
       Audit.record(%{
         actor_user_id: actor_id(actor),
@@ -283,7 +377,7 @@ defmodule Kiva.Commands do
         target_type: result[:target_type],
         target_id: result[:target_id] && to_string(result[:target_id]),
         summary: "Executed #{key}",
-        metadata: %{params: redact(params), side_effects: spec.side_effects}
+        metadata: %{params: audit_params(key, params, result), side_effects: spec.side_effects}
       })
 
       {:ok, result}
@@ -291,6 +385,18 @@ defmodule Kiva.Commands do
   end
 
   # --- gates ---------------------------------------------------------
+  defp check_confirmation("record_repayments_bulk", actor, params, opts),
+    do: RepaymentBatch.confirm(actor, params, opts)
+
+  defp check_confirmation(_, _, _, _), do: :ok
+
+  # Each accepted payment carries its own command audit. Never copy failed receipts
+  # or preview credentials into a success record.
+  defp audit_params("record_repayments_bulk", _, result),
+    do: %{recorded: result.recorded, failed_count: length(result.failed)}
+
+  defp audit_params(_, params, _), do: redact(params)
+
   defp fetch(key) do
     case spec(key) do
       nil -> {:error, :unknown_command}
@@ -408,39 +514,77 @@ defmodule Kiva.Commands do
     {:ok, %{team_id: team.id, slug: team.slug, target_type: "lending_team", target_id: team.id}}
   end
 
-  defp run_handler("record_repayment", %Accounts.User{} = _user, params) do
-    case Kiva.Lending.record_repayment(parse_int(params["loan_id"])) do
-      {:ok, item} ->
-        {:ok,
-         %{
-           target_type: "loan",
-           target_id: parse_int(params["loan_id"]),
-           amount_cents: item.amount_cents
-         }}
+  defp run_handler("read_notifications", user, params) do
+    {count, _} = Kiva.Notifications.mark_read(user.id, params["ids"] || params[:ids])
+    {:ok, %{target_type: "user", target_id: user.id, count: count}}
+  end
 
-      other ->
-        other
+  # Each receipt commits with its own notices and audit. A stale receipt must
+  # neither undo another loan's payment nor advance its own loan to the next item.
+  defp run_handler("record_repayments_bulk", user, %{"payments" => payments}) do
+    {recorded, failed} =
+      Enum.split_with(payments, fn receipt ->
+        params = Map.take(receipt, ["loan_id", "installment_id"]) |> Map.put("expected", receipt)
+        match?({:ok, _}, execute("record_repayment", user, params))
+      end)
+
+    if recorded == [] do
+      {:error, :no_repayment_due}
+    else
+      {:ok,
+       %{
+         target_type: "partner",
+         target_id: user.managed_partner_id,
+         recorded: Enum.map(recorded, & &1["installment_id"]),
+         failed: Enum.map(failed, & &1["installment_id"])
+       }}
+    end
+  end
+
+  defp run_handler("record_repayment", %Accounts.User{} = user, params) do
+    loan_id = params["loan_id"] || params[:loan_id]
+    installment_id = params["installment_id"] || params[:installment_id]
+
+    with {:ok, item} <-
+           Kiva.Lending.record_repayment(loan_id, installment_id, user, params["expected"]) do
+      {:ok,
+       %{
+         target_type: "loan",
+         target_id: parse_int(loan_id),
+         installment_id: item.id,
+         amount_cents: item.amount_cents
+       }}
     end
   end
 
   defp run_handler("add_loan_to_basket", %Accounts.User{} = user, params) do
-    amount = parse_int(params["amount_cents"]) || 2500
-    Kiva.Basket.add(user.id, parse_int(params["loan_id"]), amount)
-    {:ok, %{target_type: "loan", target_id: parse_int(params["loan_id"])}}
+    amount = Kiva.Money.lend_amount(params)
+
+    Kiva.Lending.with_locked_loan(params["loan_id"] || params[:loan_id], fn loan ->
+      with :ok <- Kiva.Lending.Loan.check_amount(loan, amount) do
+        Kiva.Basket.add(user.id, loan.id, amount)
+        {:ok, %{target_type: "loan", target_id: loan.id, amount_cents: amount}}
+      end
+    end)
+  end
+
+  defp run_handler("remove_loan_from_basket", %Accounts.User{} = user, params) do
+    id = params["loan_id"] || params[:loan_id]
+
+    case Kiva.Basket.remove(user.id, id) do
+      {1, _} -> {:ok, %{target_type: "loan", target_id: id}}
+      _ -> {:error, :basket_changed}
+    end
   end
 
   defp run_handler("complete_demo_lend", %Accounts.User{} = user, params) do
-    amount = parse_int(params["amount_cents"]) || 2500
+    id = params["loan_id"] || params[:loan_id]
+    amount = Kiva.Money.lend_amount(params)
+    team_id = parse_int(params["team_id"] || params[:team_id])
 
-    lend =
-      Kiva.Portfolio.lend(
-        user,
-        parse_int(params["loan_id"]),
-        amount,
-        parse_int(params["team_id"])
-      )
-
-    {:ok, %{lend_id: lend.id, target_type: "loan", target_id: lend.loan_id}}
+    with {:ok, _lend, receipt} <- Kiva.Portfolio.contribute(user, id, amount, team_id) do
+      {:ok, receipt}
+    end
   end
 
   defp run_handler("post_team_message", %Accounts.User{} = user, params) do
@@ -503,9 +647,10 @@ defmodule Kiva.Commands do
     {:ok, %{target_type: "user", target_id: uid}}
   end
 
-  defp run_handler("record_disbursal", %Accounts.User{} = _user, params) do
-    loan = Kiva.Lending.record_disbursal(parse_int(params["loan_id"]))
-    {:ok, %{target_type: "loan", target_id: loan.id, disbursal_status: loan.disbursal_status}}
+  defp run_handler("record_disbursal", %Accounts.User{} = user, params) do
+    with {:ok, loan} <- Kiva.Lending.record_disbursal(params["loan_id"] || params[:loan_id], user) do
+      {:ok, %{target_type: "loan", target_id: loan.id, disbursal_status: loan.disbursal_status}}
+    end
   end
 
   defp run_handler("post_borrower_update", %Accounts.User{} = user, params) do
@@ -571,8 +716,27 @@ defmodule Kiva.Commands do
   end
 
   defp run_handler("reject_translation", %Accounts.User{} = user, params) do
-    Kiva.Translation.reject(params["lc_entity_type"], parse_int(params["lc_id"]), user.id)
+    Kiva.Translation.reject(
+      params["lc_entity_type"],
+      parse_int(params["lc_id"]),
+      user.id,
+      params["reason"]
+    )
+
     {:ok, %{target_type: "translation", target_id: params["lc_id"]}}
+  end
+
+  defp run_handler("revise_translation", actor, params) do
+    with {:ok, row} <-
+           Kiva.Translation.revise(parse_int(params["lc_id"]), actor, params["revision"]) do
+      {:ok,
+       %{
+         target_type: "translation",
+         target_id: row.id,
+         version: row.version,
+         loan_id: row.loan_id
+       }}
+    end
   end
 
   defp run_handler("approve_message", %Accounts.User{} = _user, params) do
@@ -592,9 +756,11 @@ defmodule Kiva.Commands do
     end
   end
 
-  defp run_handler("request_loan_changes", %Accounts.User{} = _user, params) do
-    loan = Kiva.Lending.request_changes(parse_int(params["loan_id"]), params["reason"])
-    {:ok, %{target_type: "loan", target_id: loan.id, status: loan.status}}
+  defp run_handler("request_loan_changes", user, params) do
+    with {:ok, loan} <-
+           Kiva.Lending.request_changes(parse_int(params["loan_id"]), params["reason"], user) do
+      {:ok, %{target_type: "loan", target_id: loan.id, status: loan.status}}
+    end
   end
 
   defp run_handler(key, _actor, _params), do: {:error, {:not_implemented, key}}
@@ -612,12 +778,14 @@ defmodule Kiva.Commands do
   defp redact(params) do
     params
     |> Map.new(fn {k, v} -> {to_string(k), v} end)
-    |> Map.drop(["password", "encrypted_password"])
+    |> Map.drop(["password", "encrypted_password", "reason", "revision"])
     |> Enum.map(fn {k, v} -> {k, truncate(v)} end)
     |> Map.new()
   end
 
-  defp truncate(v) when is_binary(v) and byte_size(v) > 200, do: binary_part(v, 0, 200) <> "…"
+  defp truncate(v) when is_binary(v) and byte_size(v) > 200,
+    do: String.byte_slice(v, 0, 200) <> "…"
+
   defp truncate(v), do: v
 
   defp parse_int(nil), do: nil

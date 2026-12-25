@@ -156,8 +156,13 @@ defmodule KivaWeb.KivaGraphql.Resolvers do
         {:ok, :erlang.unique_integer([:positive])}
 
       %{lent: lent, skipped: skipped} ->
+        reasons =
+          Enum.map_join(skipped, ", ", fn item ->
+            "loan #{item.loan_id} (#{inspect(item.reason)})"
+          end)
+
         {:error,
-         "checked out #{length(lent)} item(s); #{length(skipped)} kept in the basket (loan no longer fundraising)"}
+         "checked out #{length(lent)} item(s), #{Enum.sum_by(lent, & &1.amount_cents)} cents. Kept in the basket: #{reasons}"}
     end
   end
 
@@ -172,20 +177,18 @@ defmodule KivaWeb.KivaGraphql.Resolvers do
     {:ok, %{items: items, total: Kiva.Basket.total_cents(u.id)}}
   end
 
-  defp reservation_cents(r) do
-    cond do
-      is_integer(r[:amount_cents]) -> r[:amount_cents]
-      is_binary(r[:price]) -> price_to_cents(r[:price])
-      true -> 2500
+  defp reservation_cents(%{amount_cents: cents}), do: cents
+
+  defp reservation_cents(%{price: price}) when is_binary(price) do
+    # Prices are dollars. A whole $25 unit can never contain fractional cents.
+    if Regex.match?(~r/\A[0-9]+(?:\.0{1,2})?\z/, price) do
+      {dollars, _} = Integer.parse(price)
+      dollars * 100
     end
   end
 
-  defp price_to_cents(price) do
-    case Float.parse(price) do
-      {f, _} -> round(f * 100)
-      :error -> 2500
-    end
-  end
+  defp reservation_cents(%{price: _}), do: nil
+  defp reservation_cents(_), do: Kiva.Money.lend_unit_cents()
 
   defp locale(ctx), do: (ctx && ctx[:locale]) || "en"
 

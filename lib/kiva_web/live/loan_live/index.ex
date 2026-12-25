@@ -3,20 +3,24 @@ defmodule KivaWeb.LoanLive.Index do
   use KivaWeb, :live_view
 
   alias Kiva.{Commands, Lending, Pagination, Taxonomy}
+  alias KivaWeb.LoanReturn
 
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
+    filters = LoanReturn.filters(params)
+
     {:ok,
      socket
      |> assign(
        page_title: gettext("Loans"),
-       filters: %{status: "fundraising"},
-       q: "",
+       filters: filters,
+       q: Map.get(filters, :q, ""),
        cursor: nil,
        cursor_stack: [],
        next_cursor: nil,
        selected: nil,
        drawer_open: false,
-       drawer_amount: "2500"
+       drawer_amount: "2500",
+       drawer_problem: nil
      )
      |> assign_stats()
      |> assign_status_counts()
@@ -25,15 +29,42 @@ defmodule KivaWeb.LoanLive.Index do
 
   def handle_event("open_drawer", %{"slug" => slug}, socket) do
     case Lending.get_localized_loan(slug, socket.assigns.locale) do
-      nil -> {:noreply, socket}
-      profile -> {:noreply, assign(socket, selected: profile, drawer_open: true)}
+      nil ->
+        {:noreply, socket}
+
+      profile ->
+        {:noreply,
+         assign(socket,
+           selected: profile,
+           drawer_open: true,
+           drawer_problem: nil,
+           drawer_amount: "2500"
+         )}
     end
   end
 
   def handle_event("close_drawer", _, socket), do: {:noreply, assign(socket, drawer_open: false)}
 
-  def handle_event("set_drawer_amount", %{"cents" => cents}, socket),
-    do: {:noreply, assign(socket, drawer_amount: cents)}
+  def handle_event("set_drawer_amount", %{"cents" => cents}, socket) do
+    amount = Kiva.Money.lend_amount(%{"amount_cents" => cents})
+
+    case socket.assigns.selected do
+      nil ->
+        {:noreply, socket}
+
+      profile ->
+        case Lending.Loan.check_amount(profile.loan, amount) do
+          :ok ->
+            {:noreply, assign(socket, drawer_amount: to_string(amount), drawer_problem: nil)}
+
+          {:error, reason} ->
+            {:noreply,
+             assign(socket,
+               drawer_problem: KivaWeb.Contribution.problem(reason, socket.assigns.locale)
+             )}
+        end
+    end
+  end
 
   def handle_event("drawer_support", _, socket) do
     user = socket.assigns.current_user
@@ -50,40 +81,47 @@ defmodule KivaWeb.LoanLive.Index do
                "loan_id" => profile.loan.id,
                "amount_cents" => amount
              }) do
-          {:ok, _} ->
+          {:ok, %{amount_cents: accepted}} ->
             {:noreply,
              socket
              |> assign(drawer_open: false)
              |> put_flash(
                :info,
                gettext("Added %{amt} to your basket for %{name}.",
-                 amt: money(String.to_integer(amount), "USD", socket.assigns.locale),
+                 amt: money(accepted, "USD", socket.assigns.locale),
                  name: profile.borrower_name
                )
              )}
 
           {:error, reason} ->
-            {:noreply, put_flash(socket, :error, inspect(reason))}
+            updated = Lending.get_localized_loan(profile.loan.slug, socket.assigns.locale)
+            problem = KivaWeb.Contribution.problem(reason, socket.assigns.locale)
+
+            {:noreply,
+             socket
+             |> clear_flash()
+             |> assign_data()
+             |> assign(
+               selected: updated,
+               drawer_open: updated != nil,
+               drawer_problem: problem,
+               drawer_amount: "2500"
+             )}
         end
 
       true ->
-        {:noreply, push_navigate(socket, to: ~p"/login")}
+        opts = LoanReturn.options(socket.assigns.filters, socket.assigns.drawer_amount)
+        {:noreply, redirect(socket, to: LoanReturn.login_path(profile.loan.slug, opts))}
     end
   end
 
-  def handle_event("pick_sector", %{"id" => ""}, socket) do
-    {:noreply,
-     socket
-     |> assign(filters: Map.delete(socket.assigns.filters, :sector_id))
-     |> reset_page()
-     |> assign_status_counts()
-     |> assign_data()}
-  end
-
   def handle_event("pick_sector", %{"id" => id}, socket) do
+    sector = LoanReturn.sector_id(id)
+    filters = Map.put(socket.assigns.filters, :sector_id, sector)
+
     {:noreply,
      socket
-     |> assign(filters: Map.put(socket.assigns.filters, :sector_id, String.to_integer(id)))
+     |> assign(filters: filters)
      |> reset_page()
      |> assign_status_counts()
      |> assign_data()}
@@ -112,7 +150,7 @@ defmodule KivaWeb.LoanLive.Index do
   def handle_event("pick_status", %{"status" => s}, socket) do
     {:noreply,
      socket
-     |> assign(filters: Map.put(socket.assigns.filters, :status, s))
+     |> assign(filters: Map.put(socket.assigns.filters, :status, LoanReturn.status(s)))
      |> reset_page()
      |> assign_data()}
   end
@@ -167,13 +205,19 @@ defmodule KivaWeb.LoanLive.Index do
       locale={@locale}
       live_chat={true}
       page="loans"
+      login_path={
+        if @drawer_open,
+          do:
+            LoanReturn.login_path(@selected.loan.slug, LoanReturn.options(@filters, @drawer_amount)),
+          else: ~p"/login"
+      }
     >
-      <section class="rounded-3xl bg-secondary text-secondary-content px-6 sm:px-10 py-10 sm:py-12">
-        <h1 class="font-display text-4xl sm:text-5xl font-semibold leading-[1.1] max-w-2xl">
+      <section class="rounded-3xl bg-secondary text-secondary-content px-4 sm:px-10 py-7 sm:py-12">
+        <h1 class="font-display text-2xl min-[390px]:text-3xl sm:text-5xl hyphens-auto [overflow-wrap:anywhere] font-semibold leading-[1.1] max-w-2xl">
           {gettext("Lending that builds resilient communities.")}
         </h1>
         <p class="mt-4 text-lg text-secondary-content/80 max-w-xl">
-          {gettext("Choose a borrower whose story moves you. Every loan is backed by trust.")}
+          {gettext("Demo data only — no real money moves. Repayments are simulated.")}
         </p>
         <div class="flex flex-wrap gap-x-12 gap-y-4 mt-8">
           <div>
@@ -251,6 +295,8 @@ defmodule KivaWeb.LoanLive.Index do
             name="q"
             value={@q}
             placeholder={gettext("Search")}
+            aria-label={gettext("Search loans")}
+            maxlength="256"
             phx-debounce="300"
             class="input input-bordered input-sm rounded-full w-40"
           />
@@ -275,6 +321,8 @@ defmodule KivaWeb.LoanLive.Index do
         locale={@locale}
         can_lend={@current_user != nil and @current_user.role == "lender"}
         amount={@drawer_amount}
+        problem={@drawer_problem}
+        options={LoanReturn.options(@filters, @drawer_amount)}
       />
 
       <div

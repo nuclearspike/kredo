@@ -20,6 +20,15 @@ defmodule Kiva.RuntimeRepaymentTest do
 
   defp reload(loan_id), do: Repo.get!(Loan, loan_id) |> Repo.preload(repayment_schedule: :items)
 
+  test "the demo clock advances a seeded repayment without inventing a new release date" do
+    %{loan: loan} = loan_fixture(%{status: "repaying", funded_amount_cents: 100_000})
+    assert is_nil(loan.disbursed_at)
+    assert %{repaid: 1} = Lending.advance_demo_time()
+    updated = reload(loan.id)
+    assert is_nil(updated.disbursed_at)
+    assert Lending.repayment_progress(updated).paid_count == 1
+  end
+
   test "disbursal gives the loan a repayment schedule" do
     base = unscheduled_funded_loan()
 

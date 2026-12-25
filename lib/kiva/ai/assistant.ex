@@ -13,7 +13,9 @@ defmodule Kiva.AI.Assistant do
   Every turn (user message, assistant reply, tool call, action preview) is
   persisted via `Kiva.AI` for admin reconstruction.
   """
+  use Gettext, backend: KivaWeb.Gettext
   alias Kiva.{AI, Commands}
+  alias KivaWeb.Contribution
 
   @langs %{
     "spanish" => "es",
@@ -39,9 +41,17 @@ defmodule Kiva.AI.Assistant do
 
     result =
       cond do
-        code = language_command(norm) -> command_set_locale(ctx, code)
-        lend = lend_command(norm) -> command_lend(ctx, lend)
-        true -> answer(ctx, norm)
+        code = language_command(norm) ->
+          command_set_locale(ctx, code)
+
+        lend = lend_command(norm) ->
+          Gettext.with_locale(KivaWeb.Gettext, ctx.locale, fn -> command_lend(ctx, lend) end)
+
+        portfolio_intent?(norm) ->
+          ask_portfolio(ctx)
+
+        true ->
+          answer(ctx, norm)
       end
 
     AI.add_message(ctx.conversation_id, "assistant", result.reply, result.mode, %{
@@ -51,10 +61,8 @@ defmodule Kiva.AI.Assistant do
     result
   end
 
-  # Conversational turns go to Kiva.AI.LLM when a model is connected; nil back from
-  # it (switched off, unconfigured, or a failed call) falls through to the scripted
-  # answers below. Commands (set_locale/lend) are matched above this and never reach
-  # the model, so the preview+confirm path does not depend on one being available.
+  # Portfolio totals come from the signed-in actor's contributions, even when a
+  # model is connected. Other conversational turns can use the optional backend.
   defp answer(ctx, norm) do
     case Kiva.AI.LLM.answer(ctx) do
       reply when is_binary(reply) and reply != "" ->
@@ -62,7 +70,6 @@ defmodule Kiva.AI.Assistant do
 
       _ ->
         cond do
-          portfolio_intent?(norm) -> ask_portfolio(ctx)
           loans_intent?(norm) -> ask_loans(ctx, norm)
           faq_intent?(norm) -> ask_faq(ctx, norm)
           help_intent?(norm) -> help(ctx)
@@ -302,16 +309,30 @@ defmodule Kiva.AI.Assistant do
   # --- Lender intents (Item 8) ---
   defp portfolio_intent?(n),
     do:
-      String.contains?(n, "impact") or String.contains?(n, "portfolio") or
-        String.contains?(n, "my lending") or String.contains?(n, "repaid")
+      String.contains?(n, [
+        "impact",
+        "portfolio",
+        "my lending",
+        "repaid",
+        "my repayments",
+        "my balance",
+        "relend",
+        "mi cartera",
+        "me han devuelto",
+        "meine rückzahlungen",
+        "mon portefeuille",
+        "remboursé",
+        "mijn aflossingen"
+      ])
 
   defp lend_command(norm) do
     if String.match?(norm, ~r/\blend\b/) and
          (String.contains?(norm, " to ") or String.match?(norm, ~r/\$?\d/)) do
       amount =
-        case Regex.run(~r/\$?(\d+)/, norm) do
+        case Regex.run(~r/\blend\s+(?:\$?(\d+)(?:\.0{1,2})?\s+)?to\s/, norm) do
           [_, n] -> String.to_integer(n) * 100
-          _ -> 2500
+          [_] -> Kiva.Money.lend_unit_cents()
+          _ -> nil
         end
 
       query =
@@ -325,7 +346,7 @@ defmodule Kiva.AI.Assistant do
   end
 
   defp command_lend(ctx, %{amount_cents: amount, query: query}) do
-    case find_loan(ctx.locale, query) do
+    case find_loan(ctx, query) do
       nil ->
         %{
           reply: "I couldn't find a loan matching that. Try the borrower or loan name.",
@@ -359,8 +380,24 @@ defmodule Kiva.AI.Assistant do
             })
 
             %{
-              reply: "I can lend #{money} to #{match.title}. Confirm to lend.",
+              reply:
+                Enum.join(
+                  [
+                    gettext("Lend %{amount} to %{name}?",
+                      amount: money,
+                      name: match.borrower_name || match.title
+                    ),
+                    match.title,
+                    Contribution.remaining(
+                      Kiva.Lending.Loan.remaining_cents(match.loan),
+                      ctx.locale
+                    ),
+                    gettext("Demo — no real money moves. Repayments are simulated.")
+                  ],
+                  "\n"
+                ),
               mode: "command",
+              slug: match.loan.slug,
               action: %{
                 type: "confirm_command",
                 preview_id: ap.id,
@@ -369,7 +406,8 @@ defmodule Kiva.AI.Assistant do
                   "loan_id" => to_string(match.loan.id),
                   "amount_cents" => to_string(amount)
                 },
-                label: "Lend #{money} to #{match.title}"
+                name: match.borrower_name || match.title,
+                label: gettext("Lend %{amount}", amount: money)
               }
             }
 
@@ -381,49 +419,59 @@ defmodule Kiva.AI.Assistant do
               denial_reason: inspect(reason)
             })
 
-            %{reply: lend_denied_reply(reason), mode: "command", action: nil}
+            %{
+              reply: Contribution.problem(reason, ctx.locale),
+              mode: "command",
+              action: nil,
+              slug: match.loan.slug
+            }
         end
     end
   end
 
-  defp lend_denied_reply({:ineligible, "loan_fundraising", _}),
-    do:
-      "That loan is no longer fundraising, so it can't accept new lending. Pick a loan that's still raising funds."
+  defp find_loan(_ctx, query) when query in [nil, ""], do: nil
 
-  defp lend_denied_reply({:ineligible, "lend_amount_valid", _}),
-    do: "Lending happens in $25 increments — try $25, $50, or $75."
-
-  defp lend_denied_reply(reason),
-    do:
-      "I can't lend on your behalf right now (#{inspect(reason)}). You may need to sign in as a lender."
-
-  defp find_loan(_locale, query) when query in [nil, ""], do: nil
-
-  defp find_loan(locale, query) do
+  defp find_loan(ctx, query) do
     q = String.downcase(query)
 
-    Kiva.Lending.list_localized_loans(locale, %{status: "fundraising"})
-    |> Enum.find(fn l ->
+    matches = fn l ->
       String.contains?(String.downcase(l.title || ""), q) or
         String.contains?(String.downcase(l.borrower_name || ""), q)
-    end)
+    end
+
+    # A second loan with the same name must not replace the one on screen.
+    current =
+      case ctx[:page] do
+        "/loans/" <> slug -> Kiva.Lending.get_localized_loan(slug, ctx.locale)
+        _ -> nil
+      end
+
+    if current &&
+         current.loan.status in ~w(fundraising funded funded_disbursed repaying completed delinquent defaulted) &&
+         matches.(current) do
+      current
+    else
+      Kiva.Lending.list_localized_loans(ctx.locale, %{status: "fundraising"})
+      |> Enum.find(matches)
+    end
   end
 
   defp ask_portfolio(ctx) do
-    if ctx.role == "lender" and ctx.actor do
-      s = Kiva.Portfolio.portfolio_summary(ctx.actor.id)
-      money = fn c -> Kiva.Localization.format_money(c, "USD", ctx.locale) end
+    Gettext.with_locale(KivaWeb.Gettext, ctx.locale, fn ->
+      reply =
+        if ctx.role == "lender" and ctx.actor do
+          s = Kiva.Portfolio.impact_summary(ctx.actor.id, ctx.locale)
 
-      %{
-        reply:
-          "You've supported #{s.count} loans, lending #{money.(s.total_cents)}. " <>
-            "#{money.(s.returned_cents)} has been repaid; #{money.(s.available_to_relend_cents)} is available to relend.",
-        mode: "ask",
-        action: nil
-      }
-    else
-      %{reply: "Sign in as a lender to see your impact and repayments.", mode: "ask", action: nil}
-    end
+          gettext("You lent %{lent}. Borrowers have repaid %{returned} to you so far.",
+            lent: Kiva.Localization.format_money(s.total_cents, "USD", ctx.locale),
+            returned: Kiva.Localization.format_money(s.returned_cents, "USD", ctx.locale)
+          )
+        else
+          gettext("Sign in as a lender to see your impact and repayments.")
+        end
+
+      %{reply: reply, mode: "ask", action: nil}
+    end)
   end
 
   defp lang_name("es"), do: "Español"

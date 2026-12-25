@@ -59,12 +59,19 @@ defmodule Kiva.AI.AssistantTest do
   end
 
   test "Ask Mode: portfolio summary for a lender" do
-    loan = loan_fixture().loan
+    loan = loan_fixture(%{funded_amount_cents: 97_500}).loan
     {c, lender} = lender_ctx()
     Kiva.Portfolio.lend(lender, loan.id, 2500)
+    Kiva.Lending.record_disbursal(loan.id)
+    assert {:ok, _} = Kiva.Lending.record_repayment(loan.id)
     res = Assistant.respond(c, "what's my impact?")
     assert res.mode == "ask"
-    assert res.reply =~ "supported 1 loans"
+    amount = Kiva.Localization.format_money(313, "USD", "en")
+    assert res.reply =~ "repaid #{amount} to you so far"
+    refute res.reply =~ "relend"
+
+    assert Assistant.respond(%{c | locale: "es"}, "mi impacto").reply =~
+             "Hasta ahora te han devuelto"
   end
 
   test "a non-lender asking to lend is declined gracefully" do

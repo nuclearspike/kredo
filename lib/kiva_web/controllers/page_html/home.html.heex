@@ -1,21 +1,26 @@
 <Layouts.app flash={@flash} current_user={@current_user} locale={@locale}>
-  <section class="rounded-3xl bg-gradient-to-b from-primary/12 via-base-100 to-base-100 border border-base-200 px-6 py-14 sm:py-20 text-center">
+  <section class="rounded-3xl bg-gradient-to-b from-primary/12 via-base-100 to-base-100 border border-base-200 px-4 sm:px-6 py-8 [overflow-wrap:anywhere] hyphens-auto sm:py-20 text-center">
     <span class="badge badge-lg bg-primary/10 text-primary border-0 font-medium mb-5">
       {gettext("Kredo Demo")}
     </span>
-    <h1 class="font-display text-4xl sm:text-5xl font-semibold text-secondary text-balance max-w-3xl mx-auto leading-tight">
+    <h1 class="font-display text-3xl sm:text-5xl font-semibold text-secondary text-balance max-w-3xl mx-auto leading-tight">
       {gettext("Loans that change lives — in every language")}
     </h1>
-    <p class="mt-5 text-lg text-base-content/70 max-w-2xl mx-auto">
-      {gettext(
-        "Borrowers, lenders, partners and staff — connected through trust, capital and encouragement. Lend as little as $25 and watch it ripple."
-      )}
+    <p id="demo-disclosure" class="mt-5 text-lg text-base-content/80 max-w-2xl mx-auto">
+      {gettext("Demo data only — no real money moves. Repayments are simulated.")}
     </p>
-    <div class="mt-8 flex gap-3 justify-center flex-wrap">
-      <.link href={~p"/loans"} class="btn btn-primary btn-lg">
+    <div class="mt-8 grid auto-rows-fr gap-3 sm:flex sm:justify-center sm:flex-wrap">
+      <.link
+        href={~p"/loans"}
+        class="btn btn-primary sm:btn-lg min-w-0 min-h-12 h-auto whitespace-normal px-3 py-2"
+      >
         {gettext("Browse loans")} <.icon name="hero-arrow-right" class="size-4" />
       </.link>
-      <.link :if={!@current_user} href={~p"/login"} class="btn btn-lg btn-ghost">
+      <.link
+        :if={!@current_user}
+        href={~p"/login"}
+        class="btn sm:btn-lg min-w-0 min-h-12 h-auto whitespace-normal px-3 py-2 btn-ghost"
+      >
         {gettext("Sign in")}
       </.link>
     </div>
@@ -24,8 +29,8 @@
     </p>
   </section>
 
-  <section :if={@featured != []} class="mt-10">
-    <div class="flex items-end justify-between">
+  <section :if={@featured != []} id="featured-loans" class="mt-10">
+    <div class="flex flex-wrap gap-2 items-end justify-between [overflow-wrap:anywhere]">
       <h2 class="font-display text-2xl font-semibold text-secondary">
         {gettext("Borrowers fundraising now")}
       </h2>
@@ -50,7 +55,7 @@
           </div>
           <h3 class="font-semibold">{gettext("Choose a borrower")}</h3>
           <p class="text-sm text-base-content/60">
-            {gettext("Browse real stories across sectors and countries — in your language.")}
+            {gettext("Explore fictional borrower stories in your language.")}
           </p>
         </div>
       </div>
@@ -70,9 +75,9 @@
           <div class="rounded-full bg-primary/10 p-3">
             <.icon name="hero-arrow-path" class="size-6 text-primary" />
           </div>
-          <h3 class="font-semibold">{gettext("Get repaid, relend")}</h3>
+          <h3 class="font-semibold">{gettext("Track repayments")}</h3>
           <p class="text-sm text-base-content/60">
-            {gettext("As the borrower repays, your balance grows back — ready to lend again.")}
+            {gettext("Your portfolio shows the total repaid to you so far.")}
           </p>
         </div>
       </div>

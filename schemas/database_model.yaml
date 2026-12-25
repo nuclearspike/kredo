@@ -29,9 +29,11 @@ tables:
     columns: [id, partner_id, locale_code, is_source, name, summary, profile, translation_status, version, source_hash]
 
   loans:
-    columns: [id, slug, status, partner_id, country_code, sector_id, activity_id, trust_model, loan_amount_cents, funded_amount_cents, currency_code, disbursal_status, disbursed_at, repayment_term_months, repayment_frequency, source_locale_code, canonical_content_lc_id, inserted_at, updated_at]
+    columns: [id, slug, status, partner_id, borrower_id, submitted_by_id, review_round, changes_requested_reason, country_code, sector_id, activity_id, trust_model, loan_amount_cents, funded_amount_cents, currency_code, disbursal_status, disbursed_at, fundraising_started_at, fundraising_ends_at, repayment_term_months, repayment_frequency, source_locale_code, inserted_at, updated_at]
   loans_lc:
     columns: [id, loan_id, locale_code, is_source, source_locale_code, title, short_description, borrower_story, loan_use, repayment_summary, risk_summary_public, translation_status, version, source_hash, translated_from_lc_id]
+  loan_corrections:
+    columns: [id, loan_id, lc_id, reviewer_id, assignee_id, review_round, reason, original, rejected, closed_at, inserted_at]
 
   repayment_schedules:
     columns: [id, loan_id, schedule_type, starts_on, term_months, frequency]
@@ -62,6 +64,11 @@ tables:
 
   translation_requests:
     columns: [id, entity_type, entity_id, source_locale_code, target_locale_code, status, requested_by_user_id, inserted_at, updated_at]
+
+  notifications:
+    columns: [id, user_id, type, title, body, link, loan_id, details, read_at, inserted_at]
+    indexes: [[user_id], [user_id, read_at], [user_id, id], [loan_id]]
+    notes: "The loan reference is optional. Repayment details hold installment_id, amount_cents and completed. Only an individual lender receives share_cents."
 
   audit_events:
     columns: [id, actor_user_id, actor_role, event_type, target_type, target_id, summary, metadata_json, inserted_at]

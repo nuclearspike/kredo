@@ -125,7 +125,7 @@ defmodule Kiva.LendingStageTest do
     assert dates == Enum.sort(dates, Date)
   end
 
-  test "repayments due exclude fundraising loans and surface funded ones" do
+  test "repayments due exclude fundraising loans and surface active installments" do
     base = loan_fixture()
 
     # Fundraising: nothing due yet.

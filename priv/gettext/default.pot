@@ -16,6 +16,499 @@ msgstr ""
 msgid "Actions"
 msgstr ""
 
+#: lib/kiva_web/components/application_components.ex:149
+#, elixir-autogen, elixir-format
+msgid "Review the application"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:253
+#, elixir-autogen, elixir-format
+msgid "Compare the translation"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:112
+#, elixir-autogen, elixir-format
+msgid "Oldest request · %{date} UTC"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:105
+#, elixir-autogen, elixir-format
+msgid "Page %{page} of %{pages} · %{total} total"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:118
+#, elixir-autogen, elixir-format
+msgid "First page"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:121
+#, elixir-autogen, elixir-format
+msgid "Last page"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:202
+#, elixir-autogen, elixir-format
+msgid "Review these translations"
+msgstr ""
+
+#: lib/kiva_web/live/admin_live.ex:301
+#, elixir-autogen, elixir-format
+msgid "All translations"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:290
+#, elixir-autogen, elixir-format
+msgid "Original"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:298
+#, elixir-autogen, elixir-format
+msgid "Translation"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:15
+#, elixir-autogen, elixir-format
+msgid "Repayment summary"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:26 lib/kiva_web/components/application_components.ex:31 lib/kiva_web/view_helpers.ex:158 lib/kiva_web/view_helpers.ex:199
+#, elixir-autogen, elixir-format
+msgid "Change requested"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:54
+#, elixir-autogen, elixir-format
+msgid "Reason for the change"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:18
+#, elixir-autogen, elixir-format
+msgid "Assigned to %{name}"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:363
+#, elixir-autogen, elixir-format
+msgid "Reject and correct it myself"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:252 lib/kiva_web/live/admin_live.ex:116
+#, elixir-autogen, elixir-format
+msgid "Correct the translation"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:316
+#, elixir-autogen, elixir-format
+msgid "Submit revision"
+msgstr ""
+
+#: lib/kiva_web/live/admin_live.ex:129 lib/kiva_web/view_helpers.ex:197
+#, elixir-autogen, elixir-format
+msgid "Revision sent for review."
+msgstr ""
+
+#: lib/kiva_web/live/admin_live.ex:233
+#, elixir-autogen, elixir-format
+msgid "Change the translation. Keep all the facts from the original."
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:66
+#, elixir-autogen, elixir-format
+msgid "Correction history"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:72 lib/kiva_web/components/application_components.ex:149 lib/kiva_web/components/application_components.ex:254
+#, elixir-autogen, elixir-format
+msgid "Revision %{number}"
+msgstr ""
+
+#: lib/kiva_web/live/admin_live.ex:252
+#, elixir-autogen, elixir-format
+msgid "This review changed. Check the current version."
+msgstr ""
+
+#: lib/kiva_web/live/admin_live.ex:237
+#, elixir-autogen, elixir-format
+msgid "Explain what must change."
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:28 lib/kiva_web/view_helpers.ex:161 lib/kiva_web/view_helpers.ex:198
+#, elixir-autogen, elixir-format
+msgid "Staff review"
+msgstr ""
+
+#: lib/kiva_web/live/partner_live.ex:133 lib/kiva_web/live/partner_live.ex:277
+#, elixir-autogen, elixir-format
+msgid "Staff must approve the application and all translations. You can leave this page."
+msgstr ""
+
+#: lib/kiva_web/live/portal_live.ex:67
+#, elixir-autogen, elixir-format
+msgid "Your partner will correct the application. You do not need to do anything."
+msgstr ""
+
+#: lib/kiva_web/live/portal_live.ex:73
+#, elixir-autogen, elixir-format
+msgid "Staff will check your application and its translations. No payment is due."
+msgstr ""
+
+#: lib/kiva_web/live/partner_live.ex:224 lib/kiva_web/live/portal_live.ex:50
+#, elixir-autogen, elixir-format
+msgid "Loan application"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:22
+#, elixir-autogen, elixir-format
+msgid "Demo placeholder. The partner has not provided a risk assessment."
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:23
+#, elixir-autogen, elixir-format
+msgid "Partner assessment"
+msgstr ""
+
+#: lib/kiva_web/live/partner_live.ex:471
+#, elixir-autogen, elixir-format
+msgid "Use a positive amount in multiples of $25."
+msgstr ""
+
+#: lib/kiva_web/live/partner_live.ex:474
+#, elixir-autogen, elixir-format
+msgid "Enter a positive number of whole months."
+msgstr ""
+
+#: lib/kiva_web/live/partner_live.ex:466
+#, elixir-autogen, elixir-format
+msgid "Check these fields"
+msgstr ""
+
+#: lib/kiva_web/live/partner_live.ex:185
+#, elixir-autogen, elixir-format
+msgid "This draft is no longer available for edits."
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:30
+#, elixir-autogen, elixir-format
+msgid "Approved"
+msgstr ""
+
+#: lib/kiva_web/components/application_components.ex:32
+#, elixir-autogen, elixir-format
+msgid "Ready for review"
+msgstr ""
+
+#: lib/kiva_web/live/admin_live.ex:310
+#, elixir-autogen, elixir-format
+msgid "My corrections"
+msgstr ""
+
+#: lib/kiva_web/live/admin_live.ex:316
+#, elixir-autogen, elixir-format
+msgid "No translations need review for this loan."
+msgstr ""
+
+#: lib/kiva_web/live/admin_live.ex:324
+#, elixir-autogen, elixir-format
+msgid "Return to the application"
+msgstr ""
+
+#: lib/kiva_web/components/collection_components.ex:24
+#, elixir-autogen, elixir-format
+msgid "Due today"
+msgstr ""
+
+#: lib/kiva_web/components/collection_components.ex:25
+#, elixir-autogen, elixir-format
+msgid "Overdue"
+msgstr ""
+
+#: lib/kiva_web/components/collection_components.ex:26
+#, elixir-autogen, elixir-format
+msgid "Due later"
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:539
+#, elixir-autogen, elixir-format
+msgid "Days overdue · %{days}"
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:366
+#, elixir-autogen, elixir-format
+msgid "Only select payments you received. You can also record one payment directly."
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:501
+#, elixir-autogen, elixir-format
+msgid "Add receipt"
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:448 lib/kiva_web/live/partner/repayments_live.ex:500
+#, elixir-autogen, elixir-format
+msgid "Remove receipt"
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:375
+#, elixir-autogen, elixir-format
+msgid "I received all payments on this page"
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:390
+#, elixir-autogen, elixir-format
+msgid "Selected payments · %{count}"
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:356 lib/kiva_web/live/partner/repayments_live.ex:424
+#, elixir-autogen, elixir-format
+msgid "Preview payments"
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:402 lib/kiva_web/live/partner/repayments_live.ex:404
+#, elixir-autogen, elixir-format
+msgid "Confirm payments"
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:357
+#, elixir-autogen, elixir-format
+msgid "Check each receipt before you confirm."
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:72
+#, elixir-autogen, elixir-format
+msgid "Payments recorded · %{count}"
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:431
+#, elixir-autogen, elixir-format
+msgid "Check these receipts · %{count}"
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:435
+#, elixir-autogen, elixir-format
+msgid "This installment changed or is no longer due. Check the loan before you try again."
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:463
+#, elixir-autogen, elixir-format
+msgid "No payments in this list."
+msgstr ""
+
+#: lib/kiva_web/live/partner/repayments_live.ex:198
+#, elixir-autogen, elixir-format
+msgid "Review the selected payments again."
+msgstr ""
+
+#: lib/kiva_web/components/app_components.ex:196
+#, elixir-autogen, elixir-format
+msgid "The partner has not released the funds. No payment is due."
+msgstr ""
+
+#: lib/kiva_web/components/app_components.ex:182
+#, elixir-autogen, elixir-format
+msgid "The partner released the funds on %{date}."
+msgstr ""
+
+#: lib/kiva_web/components/app_components.ex:198
+#, elixir-autogen, elixir-format
+msgid "No payment is due until the loan is fully funded."
+msgstr ""
+
+#: lib/kiva_web/components/app_components.ex:200
+#, elixir-autogen, elixir-format
+msgid "No repayment date is available."
+msgstr ""
+
+#: lib/kiva_web/components/app_components.ex:189
+#, elixir-autogen, elixir-format
+msgid "Fully repaid. No further payments are due."
+msgstr ""
+
+#: lib/kiva_web/components/app_components.ex:218
+#, elixir-autogen, elixir-format
+msgid "Next payment of %{amount} on %{date}"
+msgstr ""
+
+#: lib/kiva_web/components/app_components.ex:217
+#, elixir-autogen, elixir-format
+msgid "%{amount} due on %{date}"
+msgstr ""
+
+#: lib/kiva_web/live/loan_live/show.ex:815
+#, elixir-autogen, elixir-format
+msgid "Planned repayment schedule"
+msgstr ""
+
+#: lib/kiva_web/live/loan_live/show.ex:825
+#, elixir-autogen, elixir-format
+msgid "Scheduled date"
+msgstr ""
+
+#: lib/kiva_web/live/portal_live.ex:106
+#, elixir-autogen, elixir-format
+msgid "Older loans (%{count})"
+msgstr ""
+
+#: lib/kiva_web/live/portal_live.ex:61 lib/kiva_web/live/portfolio_live.ex:562
+#, elixir-autogen, elixir-format
+msgid "Latest change"
+msgstr ""
+
+#: lib/kiva_web/components/app_components.ex:243
+#, elixir-autogen, elixir-format
+msgid "Repayment of %{amount}"
+msgstr ""
+
+#: lib/kiva_web/components/app_components.ex:242
+#, elixir-autogen, elixir-format
+msgid "Final repayment of %{amount}"
+msgstr ""
+
+#: lib/kiva_web/components/app_components.ex:246
+#, elixir-autogen, elixir-format
+msgid "Your share was %{amount}."
+msgstr ""
+
+#: lib/kiva_web/i18n_strings.ex:109
+#, elixir-autogen, elixir-format
+msgid "A borrower made a repayment."
+msgstr ""
+
+#: lib/kiva_web/live/notifications_live.ex:85
+#, elixir-autogen, elixir-format
+msgid "Tasks"
+msgstr ""
+
+#: lib/kiva_web/live/notifications_live.ex:89
+#, elixir-autogen, elixir-format
+msgid "News"
+msgstr ""
+
+#: lib/kiva_web/live/notifications_live.ex:94
+#, elixir-autogen, elixir-format
+msgid "Older notifications"
+msgstr ""
+
+#: lib/kiva_web/i18n_strings.ex:107
+#, elixir-autogen, elixir-format
+msgid "Payment recorded."
+msgstr ""
+
+#: lib/kiva_web/i18n_strings.ex:108
+#, elixir-autogen, elixir-format
+msgid "No payment recorded. Check the current schedule."
+msgstr ""
+
+#: lib/kiva_web/live/loan_live/show.ex:102
+#, elixir-autogen, elixir-format
+msgid "No disbursal recorded. Check the loan status."
+msgstr ""
+
+#: lib/kiva_web/live/portfolio_live.ex:480
+#, elixir-autogen, elixir-format
+msgid "Contributions"
+msgstr ""
+
+#: lib/kiva_web/controllers/page_html/home.html.heex:78
+#, elixir-autogen, elixir-format
+msgid "Track repayments"
+msgstr ""
+
+#: lib/kiva_web/controllers/page_html/home.html.heex:80
+#, elixir-autogen, elixir-format
+msgid "Your portfolio shows the total repaid to you so far."
+msgstr ""
+
+#: lib/kiva/ai/assistant.ex:465
+#, elixir-autogen, elixir-format
+msgid "You lent %{lent}. Borrowers have repaid %{returned} to you so far."
+msgstr ""
+
+#: lib/kiva/ai/assistant.ex:470
+#, elixir-autogen, elixir-format
+msgid "Sign in as a lender to see your impact and repayments."
+msgstr ""
+
+#: lib/kiva_web/contribution.ex:6
+#, elixir-autogen, elixir-format
+msgid "%{amount} left"
+msgstr ""
+
+#: lib/kiva_web/live/chat_live.ex:143
+#, elixir-autogen, elixir-format
+msgid "Cancelled."
+msgstr ""
+
+#: lib/kiva_web/contribution.ex:15
+#, elixir-autogen, elixir-format
+msgid "Choose a positive amount in $25 increments."
+msgstr ""
+
+#: lib/kiva/ai/assistant.ex:397
+#: lib/kiva_web/live/basket_live.ex:191
+#, elixir-autogen, elixir-format
+msgid "Lend %{amount}"
+msgstr ""
+
+#: lib/kiva/ai/assistant.ex:373
+#: lib/kiva_web/live/loan_live/show.ex:436
+#, elixir-autogen, elixir-format
+msgid "Lend %{amount} to %{name}?"
+msgstr ""
+
+#: lib/kiva_web/contribution.ex:12
+#, elixir-autogen, elixir-format
+msgid "Only %{amount} is left. Choose a new amount."
+msgstr ""
+
+#: lib/kiva_web/contribution.ex:23
+#, elixir-autogen, elixir-format
+msgid "Please sign in as a lender."
+msgstr ""
+
+#: lib/kiva_web/live/basket_live.ex:158
+#, elixir-autogen, elixir-format
+msgid "Remove %{name}"
+msgstr ""
+
+#: lib/kiva_web/contribution.ex:24
+#, elixir-autogen, elixir-format
+msgid "Review this loan and try again."
+msgstr ""
+
+#: lib/kiva_web/contribution.ex:27
+#, elixir-autogen, elixir-format
+msgid "Thank you for lending %{amount} to %{name}!"
+msgstr ""
+
+#: lib/kiva_web/contribution.ex:18
+#, elixir-autogen, elixir-format
+msgid "This loan no longer accepts contributions."
+msgstr ""
+
+#: lib/kiva_web/live/basket_live.ex:176
+#, elixir-autogen, elixir-format
+msgid "Use %{amount}"
+msgstr ""
+
+#: lib/kiva_web/live/chat_live.ex:222
+#, elixir-autogen, elixir-format
+msgid "View loan"
+msgstr ""
+
+#: lib/kiva_web/components/app_components.ex:226
+#, elixir-autogen, elixir-format
+msgid "You lent %{amount}."
+msgstr ""
+
+#: lib/kiva_web/contribution.ex:37
+#, elixir-autogen, elixir-format
+msgid "You moved this loan from %{before}% to %{after}% funded."
+msgstr ""
+
+#: lib/kiva_web/contribution.ex:21
+#, elixir-autogen, elixir-format
+msgid "Your basket changed. Review it before you confirm."
+msgstr ""
+
+
 #: lib/kiva_web/i18n_strings.ex:53
 #: lib/kiva_web/live/admin_live.ex:14
 #, elixir-autogen, elixir-format
@@ -646,7 +1139,7 @@ msgstr ""
 
 #: lib/kiva_web/live/partner_live.ex:359
 #, elixir-autogen, elixir-format
-msgid "Reuse suggestion"
+msgid "Previous loan"
 msgstr ""
 
 #: lib/kiva_web/live/partner_live.ex:463
@@ -775,7 +1268,7 @@ msgstr ""
 
 #: lib/kiva_web/live/partner_live.ex:364
 #, elixir-autogen, elixir-format
-msgid "Use prior terms"
+msgid "Use this amount and term"
 msgstr ""
 
 #: lib/kiva_web/live/admin_live.ex:536
@@ -961,7 +1454,7 @@ msgstr ""
 
 #: lib/kiva_web/live/partner_live.ex:336
 #, elixir-autogen, elixir-format
-msgid "Address changes"
+msgid "Correct application"
 msgstr ""
 
 #: lib/kiva_web/live/admin_live.ex:181
@@ -1009,14 +1502,54 @@ msgstr ""
 msgid "Borrowers fundraising now"
 msgstr ""
 
-#: lib/kiva_web/controllers/page_html/home.html.heex:10
+#: lib/kiva_web/controllers/page_html/home.html.heex:58
 #, elixir-autogen, elixir-format
-msgid "Borrowers, lenders, partners and staff — connected through trust, capital and encouragement. Lend as little as $25 and watch it ripple."
+msgid "Explore fictional borrower stories in your language."
 msgstr ""
 
-#: lib/kiva_web/controllers/page_html/home.html.heex:53
+#: lib/kiva_web/controllers/session_html/new.html.heex:20
 #, elixir-autogen, elixir-format
-msgid "Browse real stories across sectors and countries — in your language."
+msgid "Continue with %{name}"
+msgstr ""
+
+#: lib/kiva_web/controllers/session_html/new.html.heex:36
+#, elixir-autogen, elixir-format
+msgid "Choose the lender account to return to this loan. You decide whether to lend after sign-in."
+msgstr ""
+
+#: lib/kiva_web/controllers/session_html/new.html.heex:87
+#, elixir-autogen, elixir-format
+msgid "Sign in with email"
+msgstr ""
+
+#: lib/kiva_web/controllers/session_html/new.html.heex:9
+#, elixir-autogen, elixir-format
+msgid "Back to the loan"
+msgstr ""
+
+#: lib/kiva_web/controllers/session_controller.ex:14
+#, elixir-autogen, elixir-format
+msgid "Invalid email or password"
+msgstr ""
+
+#: lib/kiva_web/user_auth.ex:70
+#, elixir-autogen, elixir-format
+msgid "Your session expired. Please sign in again."
+msgstr ""
+
+#: lib/kiva_web/live/loan_live/show.ex:434
+#, elixir-autogen, elixir-format
+msgid "Choose an amount"
+msgstr ""
+
+#: lib/kiva_web/live/loan_live/show.ex:269
+#, elixir-autogen, elixir-format
+msgid "Back to results"
+msgstr ""
+
+#: lib/kiva_web/components/layouts.ex:75
+#, elixir-autogen, elixir-format
+msgid "Account for %{name}"
 msgstr ""
 
 #: lib/kiva_web/live/admin_live.ex:47
@@ -1183,11 +1716,6 @@ msgstr ""
 msgid "No updates yet."
 msgstr ""
 
-#: lib/kiva_web/controllers/session_html/new.html.heex:37
-#, elixir-autogen, elixir-format
-msgid "Or try a demo account"
-msgstr ""
-
 #: lib/kiva_web/live/loan_live/show.ex:441
 #: lib/kiva_web/live/loan_live/show.ex:460
 #, elixir-autogen, elixir-format
@@ -1278,11 +1806,6 @@ msgstr ""
 #: lib/kiva_web/live/partner_live.ex:258
 #, elixir-autogen, elixir-format
 msgid "Short bio"
-msgstr ""
-
-#: lib/kiva_web/controllers/session_html/new.html.heex:8
-#, elixir-autogen, elixir-format
-msgid "Sign in to lend — or try a demo account below. All passwords are"
 msgstr ""
 
 #: lib/kiva_web/live/partner_live.ex:193
@@ -1377,11 +1900,6 @@ msgstr ""
 #: lib/kiva_web/controllers/page_html/home.html.heex:23
 #, elixir-autogen, elixir-format
 msgid "Viewing in"
-msgstr ""
-
-#: lib/kiva_web/controllers/session_html/new.html.heex:5
-#, elixir-autogen, elixir-format
-msgid "Welcome back"
 msgstr ""
 
 #: lib/kiva_web/controllers/page_html/home.html.heex:84
@@ -1673,11 +2191,6 @@ msgstr ""
 #: lib/kiva_web/i18n_strings.ex:96
 #, elixir-autogen, elixir-format
 msgid "suspended"
-msgstr ""
-
-#: lib/kiva_web/live/loan_live/index.ex:176
-#, elixir-autogen, elixir-format
-msgid "Choose a borrower whose story moves you. Every loan is backed by trust."
 msgstr ""
 
 #: lib/kiva_web/live/loan_live/index.ex:191

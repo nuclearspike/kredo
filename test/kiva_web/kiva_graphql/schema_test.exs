@@ -111,4 +111,38 @@ defmodule KivaWeb.KivaGraphql.SchemaTest do
 
     assert Kiva.Repo.get!(Kiva.Lending.Loan, loan.id).funded_amount_cents == 45_000
   end
+
+  test "checkout names a stale loan and does not coerce a price or exceed its gap" do
+    loan = loan_fixture(%{loan_amount_cents: 10_000, funded_amount_cents: 0}).loan
+
+    {:ok, user} =
+      Kiva.Accounts.register_user(%{
+        email: "stale@kredo.test",
+        password: "password",
+        role: "lender"
+      })
+
+    ctx = %{locale: "en", current_user: user}
+
+    reserve = fn price ->
+      run(
+        "mutation { shop { updateLoanReservation(loanReservation:{loanId: #{loan.id}, price: \"#{price}\"}){ loanId } } }",
+        ctx
+      )
+    end
+
+    assert {:ok, %{errors: [_ | _]}} = reserve.("25oops")
+    assert {:ok, %{errors: [_ | _]}} = reserve.("25.001")
+    assert Kiva.Basket.count(user.id) == 0
+
+    assert {:ok, %{data: %{"shop" => %{"updateLoanReservation" => %{"loanId" => _}}}}} =
+             reserve.("100.00")
+
+    Kiva.Portfolio.lend(user, loan.id, 7500)
+    assert {:ok, %{errors: [%{message: message}]}} = run("mutation { shop { checkout } }", ctx)
+    assert message =~ "loan #{loan.id}"
+    assert message =~ "2500"
+    assert Kiva.Basket.total_cents(user.id) == 10_000
+    assert Kiva.Portfolio.portfolio_summary(user.id).total_cents == 7500
+  end
 end

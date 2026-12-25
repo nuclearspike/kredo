@@ -56,7 +56,7 @@ defmodule Kiva.PartnerOpsTest do
     loan2 =
       Lending.upsert_loan(%{
         slug: "due2-#{System.unique_integer([:positive])}",
-        status: "funded",
+        status: "repaying",
         partner_id: base.partner.id,
         borrower_id: base.borrower.id,
         country_code: "GT",

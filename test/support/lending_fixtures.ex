@@ -197,24 +197,12 @@ defmodule Kiva.LendingFixtures do
   on it, so any test that approves a listing needs this first.
   """
   def translate_fully(loan) do
-    src =
-      Repo.one!(from lc in Kiva.Lending.LoanLc, where: lc.loan_id == ^loan.id and lc.is_source)
-
-    for locale <- Kiva.Localization.supported_locales(), locale != src.locale_code do
-      Lending.upsert_loan_lc(%{
-        loan_id: loan.id,
-        locale_code: locale,
-        is_source: false,
-        source_locale_code: src.locale_code,
-        title: src.title,
-        short_description: src.short_description,
-        borrower_story: src.borrower_story,
-        loan_use: src.loan_use,
-        repayment_summary: src.repayment_summary,
-        risk_summary_public: src.risk_summary_public,
-        translation_status: "approved"
-      })
-    end
+    from(lc in Kiva.Lending.LoanLc,
+      where:
+        lc.loan_id == ^loan.id and not lc.is_source and
+          lc.translation_status in ["machine", "needs_review"]
+    )
+    |> Repo.update_all(set: [translation_status: "approved"])
 
     loan
   end

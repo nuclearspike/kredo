@@ -3,7 +3,7 @@ defmodule KivaWeb.PageController do
 
   def home(conn, _params) do
     locale = conn.assigns[:locale] || "en"
-    featured = Kiva.Lending.list_localized_loans(locale, %{}) |> Enum.take(3)
+    featured = Kiva.Lending.featured_loans(locale)
     render(conn, :home, page_title: "Home", featured: featured)
   end
 end

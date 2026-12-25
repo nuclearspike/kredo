@@ -3,12 +3,17 @@ defmodule KivaWeb.LoanLive.Show do
   use KivaWeb, :live_view
 
   alias Kiva.{Lending, Commands, Teams}
+  alias KivaWeb.{Contribution, LoanReturn}
 
-  def handle_params(%{"slug" => slug}, _uri, socket) do
+  def handle_params(%{"slug" => slug} = params, _uri, socket) do
+    opts = LoanReturn.options(params)
+
     case Lending.get_localized_loan(slug, socket.assigns.locale) do
       nil ->
         {:noreply,
-         socket |> put_flash(:error, gettext("Loan not found.")) |> push_navigate(to: ~p"/loans")}
+         socket
+         |> put_flash(:error, gettext("Loan not found."))
+         |> push_navigate(to: LoanReturn.results_path(opts))}
 
       profile ->
         user = socket.assigns.current_user
@@ -16,6 +21,11 @@ defmodule KivaWeb.LoanLive.Show do
         lender? = user && user.role == "lender"
         my_teams = if lender?, do: Teams.list_user_teams(user.id, socket.assigns.locale), else: []
         basket_count = if lender?, do: Kiva.Basket.count(user.id), else: 0
+        amount = Map.get(opts, :amount_cents, "2500")
+        remaining = Lending.Loan.remaining_cents(profile.loan)
+
+        stale? =
+          lender? && Lending.Loan.lendable?(profile.loan) && String.to_integer(amount) > remaining
 
         {:noreply,
          assign(socket,
@@ -24,6 +34,18 @@ defmodule KivaWeb.LoanLive.Show do
            my_teams: my_teams,
            basket_count: basket_count,
            pending_lend: nil,
+           login_path: LoanReturn.login_path(profile.loan.slug, opts),
+           results_path: LoanReturn.results_path(opts),
+           lend_problem:
+             if(stale?,
+               do:
+                 Contribution.problem(
+                   {:amount_exceeds_remaining, remaining},
+                   socket.assigns.locale
+                 )
+             ),
+           lend_form:
+             to_form(%{"amount_cents" => if(stale?, do: "", else: amount), "team_id" => ""}),
            last_lend: nil,
            messages: Kiva.Messaging.list_for_loan(profile.loan.id, socket.assigns.locale),
            trust: Kiva.Trust.get_trust_for_loan(profile.loan.id, socket.assigns.locale),
@@ -66,92 +88,119 @@ defmodule KivaWeb.LoanLive.Show do
   end
 
   def handle_event("record_disbursal", _, socket) do
-    case Commands.execute("record_disbursal", socket.assigns.current_user, %{
-           "loan_id" => socket.assigns.profile.loan.id
-         }) do
-      {:ok, _} ->
-        {:noreply,
-         socket
-         |> put_flash(:info, gettext("Disbursal recorded — lenders were notified."))
-         |> assign(
-           profile: Lending.get_localized_loan(socket.assigns.slug, socket.assigns.locale)
-         )}
+    result =
+      Commands.execute("record_disbursal", socket.assigns.current_user, %{
+        "loan_id" => socket.assigns.profile.loan.id
+      })
 
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, inspect(reason))}
-    end
-  end
+    socket =
+      case result do
+        {:ok, _} ->
+          put_flash(socket, :info, gettext("Disbursal recorded — lenders were notified."))
 
-  def handle_event("record_repayment", _, socket) do
-    case Commands.execute("record_repayment", socket.assigns.current_user, %{
-           "loan_id" => socket.assigns.profile.loan.id
-         }) do
-      {:ok, _} ->
-        {:noreply,
-         socket
-         |> put_flash(:info, gettext("Repayment recorded — lenders' balances updated."))
-         |> assign(
-           profile: Lending.get_localized_loan(socket.assigns.slug, socket.assigns.locale)
-         )}
-
-      {:error, :fully_repaid} ->
-        {:noreply, put_flash(socket, :error, gettext("This loan is already fully repaid."))}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, inspect(reason))}
-    end
-  end
-
-  def handle_event("lend_action", %{"action" => "basket"} = params, socket) do
-    Commands.execute("add_loan_to_basket", socket.assigns.current_user, %{
-      "loan_id" => socket.assigns.profile.loan.id,
-      "amount_cents" => params["amount_cents"] || "2500"
-    })
-
-    {:noreply,
-     socket
-     |> put_flash(:info, gettext("Added to your basket."))
-     |> assign(basket_count: Kiva.Basket.count(socket.assigns.current_user.id))}
-  end
-
-  def handle_event("lend_action", params, socket) do
-    team_id = if params["team_id"] in [nil, ""], do: nil, else: params["team_id"]
+        {:error, _} ->
+          put_flash(socket, :error, gettext("No disbursal recorded. Check the loan status."))
+      end
 
     {:noreply,
      assign(socket,
-       pending_lend: %{amount_cents: params["amount_cents"] || "2500", team_id: team_id}
+       profile: Lending.get_localized_loan(socket.assigns.slug, socket.assigns.locale)
      )}
+  end
+
+  def handle_event("record_repayment", params, socket) do
+    result =
+      Commands.execute("record_repayment", socket.assigns.current_user, %{
+        "loan_id" => socket.assigns.profile.loan.id,
+        "installment_id" => params["installment_id"]
+      })
+
+    {:noreply,
+     socket
+     |> clear_flash()
+     |> KivaWeb.ViewHelpers.repayment_result(result)
+     |> assign(profile: Lending.get_localized_loan(socket.assigns.slug, socket.assigns.locale))}
+  end
+
+  def handle_event("lend_action", %{"action" => "basket"} = params, socket) do
+    case Commands.execute("add_loan_to_basket", socket.assigns.current_user, %{
+           "loan_id" => socket.assigns.profile.loan.id,
+           "amount_cents" => params["amount_cents"]
+         }) do
+      {:ok, %{amount_cents: amount}} ->
+        {:noreply,
+         socket
+         |> assign(
+           basket_count: Kiva.Basket.count(socket.assigns.current_user.id),
+           lend_problem: nil,
+           pending_lend: nil,
+           last_lend: nil
+         )
+         |> put_flash(
+           :info,
+           gettext("Added %{amt} to your basket for %{name}.",
+             amt: money(amount, "USD", socket.assigns.locale),
+             name: socket.assigns.profile.borrower_name
+           )
+         )}
+
+      {:error, reason} ->
+        lend_problem(socket, reason)
+    end
+  end
+
+  def handle_event("lend_action", params, socket) do
+    choice = Map.take(params, ["amount_cents", "team_id"])
+
+    params = %{
+      "loan_id" => socket.assigns.profile.loan.id,
+      "amount_cents" => choice["amount_cents"],
+      "team_id" => choice["team_id"]
+    }
+
+    case Commands.preview("complete_demo_lend", socket.assigns.current_user, params) do
+      {:ok, _} ->
+        proposal = %{
+          id: Ecto.UUID.generate(),
+          params: params,
+          amount: Kiva.Money.lend_amount(params)
+        }
+
+        {:noreply,
+         socket
+         |> clear_flash()
+         |> assign(
+           pending_lend: proposal,
+           last_lend: nil,
+           lend_problem: nil,
+           lend_form: to_form(choice)
+         )}
+
+      {:error, reason} ->
+        lend_problem(socket, reason)
+    end
   end
 
   def handle_event("cancel_lend", _, socket), do: {:noreply, assign(socket, pending_lend: nil)}
 
-  def handle_event("confirm_lend", _, socket) do
-    p = socket.assigns.pending_lend
-    before_pct = socket.assigns.profile.funded_percent
-
-    case Commands.execute("complete_demo_lend", socket.assigns.current_user, %{
-           "loan_id" => socket.assigns.profile.loan.id,
-           "amount_cents" => p.amount_cents,
-           "team_id" => p.team_id
-         }) do
-      {:ok, _} ->
-        profile = Lending.get_localized_loan(socket.assigns.slug, socket.assigns.locale)
-
+  def handle_event(
+        "confirm_lend",
+        %{"proposal" => id},
+        %{assigns: %{pending_lend: %{id: id} = proposal}} = socket
+      ) do
+    case Commands.execute("complete_demo_lend", socket.assigns.current_user, proposal.params) do
+      {:ok, receipt} ->
         {:noreply,
-         assign(socket,
-           profile: profile,
-           pending_lend: nil,
-           last_lend: %{
-             amount: String.to_integer(p.amount_cents),
-             before: before_pct,
-             after: profile.funded_percent
-           }
-         )}
+         socket
+         |> refresh_loan()
+         |> assign(pending_lend: nil, lend_problem: nil, last_lend: receipt)}
 
       {:error, reason} ->
-        {:noreply, socket |> assign(pending_lend: nil) |> put_flash(:error, inspect(reason))}
+        lend_problem(socket, reason)
     end
   end
+
+  def handle_event("confirm_lend", _, socket), do: {:noreply, socket}
 
   def handle_event("dismiss_celebration", _, socket),
     do: {:noreply, assign(socket, last_lend: nil)}
@@ -183,6 +232,25 @@ defmodule KivaWeb.LoanLive.Show do
      )}
   end
 
+  defp refresh_loan(socket) do
+    case Lending.get_localized_loan(socket.assigns.slug, socket.assigns.locale) do
+      nil -> push_navigate(socket, to: ~p"/loans")
+      profile -> assign(socket, profile: profile)
+    end
+  end
+
+  defp lend_problem(socket, reason) do
+    {:noreply,
+     socket
+     |> clear_flash()
+     |> refresh_loan()
+     |> assign(
+       pending_lend: nil,
+       last_lend: nil,
+       lend_problem: Contribution.problem(reason, socket.assigns.locale)
+     )}
+  end
+
   def render(assigns) do
     ~H"""
     <Layouts.app
@@ -191,31 +259,13 @@ defmodule KivaWeb.LoanLive.Show do
       locale={@locale}
       live_chat={true}
       page="loan_profile"
+      login_path={@login_path}
     >
-      <.link navigate={~p"/loans"} class="btn btn-ghost btn-sm gap-1">
-        <.icon name="hero-arrow-left" class="size-4" /> {gettext("All loans")}
+      <.link id="back-to-loans" navigate={@results_path} class="btn btn-ghost btn-sm gap-1">
+        <.icon name="hero-arrow-left" class="size-4" /> {if @results_path == ~p"/loans",
+          do: gettext("All loans"),
+          else: gettext("Back to results")}
       </.link>
-
-      <div :if={@last_lend} class="alert alert-success mt-2">
-        <.icon name="hero-sparkles" class="size-6" />
-        <div>
-          <p class="font-bold">
-            {gettext("Thank you for lending")} {money(@last_lend.amount, "USD", @locale)}! 🎉
-          </p>
-          <p class="text-sm">
-            {gettext("You moved")} {@profile.borrower_name} {gettext("from")} {@last_lend.before}% → {@last_lend.after}% {gettext(
-              "funded"
-            )}.
-          </p>
-          <div class="flex gap-2 mt-1">
-            <.link navigate={~p"/portfolio"} class="btn btn-xs">{gettext("View my impact")}</.link>
-            <.link navigate={~p"/loans"} class="btn btn-xs btn-ghost">{gettext("Lend again")}</.link>
-          </div>
-        </div>
-        <button phx-click="dismiss_celebration" class="btn btn-ghost btn-xs btn-circle">
-          <.icon name="hero-x-mark" class="size-4" />
-        </button>
-      </div>
 
       <div class="flex flex-col sm:flex-row items-start gap-6 mt-4">
         <div
@@ -238,7 +288,7 @@ defmodule KivaWeb.LoanLive.Show do
             </span>
           </div>
         </div>
-        <div class="min-w-0 flex-1">
+        <div class="w-full min-w-0 flex-1">
           <div class="flex items-center gap-1.5 flex-wrap">
             <span class="badge badge-sm badge-ghost">
               {trust_model_label(@profile.loan.trust_model)}
@@ -246,9 +296,7 @@ defmodule KivaWeb.LoanLive.Show do
             <span :if={!@profile[:borrower_image]} class="badge badge-sm badge-ghost gap-1">
               <.icon name="hero-map-pin" class="size-3" />{country_name(@profile.loan.country_code)}
             </span>
-            <span class="badge badge-sm badge-ghost">
-              {disbursal_label(@profile.loan.disbursal_status)}
-            </span>
+
             <span :if={@profile.fallback_used} class="badge badge-sm badge-warning gap-1">
               <.icon name="hero-language" class="size-3" /> {String.upcase(
                 @profile.resolved_locale || "en"
@@ -270,6 +318,10 @@ defmodule KivaWeb.LoanLive.Show do
 
           <div class="card bg-base-100 border border-base-200 mt-4">
             <div class="card-body">
+              <div id="loan-facts">
+                <.loan_facts item={@profile} locale={@locale} />
+                <.repayment_progress item={@profile} locale={@locale} />
+              </div>
               <.funding_bar
                 :if={Lending.Loan.fundraising?(@profile.loan)}
                 item={@profile}
@@ -301,21 +353,60 @@ defmodule KivaWeb.LoanLive.Show do
                   )} {gettext("days left")}
                 </span>
               </p>
-              <div class="stats stats-vertical sm:stats-horizontal mt-2">
-                <div class="stat">
-                  <div class="stat-title">{gettext("Loan amount")}</div>
-                  <div class="stat-value text-xl">
+              <dl class="flex flex-wrap gap-x-8 gap-y-2 mt-2">
+                <div>
+                  <dt class="text-sm text-base-content/70">{gettext("Loan amount")}</dt>
+                  <dd class="text-xl font-bold">
                     {money(@profile.loan.loan_amount_cents, @profile.loan.currency_code, @locale)}
-                  </div>
+                  </dd>
                 </div>
-                <div class="stat">
-                  <div class="stat-title">{gettext("Term")}</div>
-                  <div class="stat-value text-xl">
+                <div>
+                  <dt class="text-sm text-base-content/70">{gettext("Term")}</dt>
+                  <dd class="text-xl font-bold">
                     {@profile.loan.repayment_term_months} {gettext("months")}
+                  </dd>
+                </div>
+              </dl>
+              <div
+                :if={@last_lend}
+                id="lend-receipt"
+                role="status"
+                class="relative rounded-box bg-base-200 p-4 mt-2"
+              >
+                <div class="min-w-0">
+                  <p class="font-bold pr-8">
+                    {Contribution.thanks(@profile.borrower_name, @last_lend.amount_cents, @locale)}
+                  </p>
+                  <p class="text-sm">
+                    {Contribution.progress(
+                      @last_lend.before_percent,
+                      @last_lend.after_percent,
+                      @last_lend.remaining_cents,
+                      @locale
+                    )}
+                  </p>
+                  <div class="flex flex-wrap gap-2 mt-2">
+                    <.link navigate={~p"/portfolio"} class="btn btn-sm">
+                      {gettext("View my impact")}
+                    </.link>
+                    <.link navigate={~p"/loans"} class="btn btn-sm btn-ghost">
+                      {gettext("Lend again")}
+                    </.link>
                   </div>
                 </div>
+                <button
+                  id="dismiss-receipt"
+                  phx-click="dismiss_celebration"
+                  class="btn btn-ghost btn-sm btn-circle absolute top-2 right-2"
+                  aria-label={gettext("Close")}
+                >
+                  <.icon name="hero-x-mark" class="size-4" />
+                </button>
               </div>
-              <div :if={!Lending.Loan.lendable?(@profile.loan)} class="mt-3">
+              <p :if={@lend_problem} id="lend-problem" role="alert" class="font-semibold mt-2">
+                {@lend_problem}
+              </p>
+              <div :if={!Lending.Loan.lendable?(@profile.loan)} id="loan-closed" class="mt-3">
                 <span class={["badge border-0 font-medium", loan_status_color(@profile.loan.status)]}>
                   {loan_status_label(@profile.loan.status)}
                 </span>
@@ -323,64 +414,84 @@ defmodule KivaWeb.LoanLive.Show do
                   {gettext("Lending is closed for this loan.")}
                 </p>
               </div>
-              <form
+              <div
                 :if={
                   @current_user && @current_user.role == "lender" &&
                     Lending.Loan.lendable?(@profile.loan)
                 }
-                phx-submit="lend_action"
                 class="mt-2 space-y-2"
               >
-                <div class="flex items-end gap-2 flex-wrap">
-                  <label class="block">
-                    <span class="block text-xs font-medium text-base-content/70 mb-1">
-                      {gettext("Amount")}
-                    </span>
-                    <select name="amount_cents" class="select select-bordered select-sm">
-                      <option value="2500">$25</option>
-                      <option value="5000">$50</option>
-                      <option value="10000">$100</option>
-                    </select>
-                  </label>
-                  <label :if={@my_teams != []} class="block">
-                    <span class="block text-xs font-medium text-base-content/70 mb-1">
-                      {gettext("Lend with a team")}
-                    </span>
-                    <select name="team_id" class="select select-bordered select-sm">
-                      <option value="">{gettext("Just me")}</option>
-                      <option :for={t <- @my_teams} value={t.id}>{t.name}</option>
-                    </select>
-                  </label>
-                  <button name="action" value="basket" class="btn btn-outline btn-sm">
-                    <.icon name="hero-shopping-cart" class="size-4" /> {gettext("Add to basket")}
-                  </button>
-                  <button name="action" value="lend" class="btn btn-primary btn-sm">
-                    <.icon name="hero-heart" class="size-4" /> {gettext("Lend now")}
-                  </button>
-                </div>
-
-                <div :if={@pending_lend} class="alert alert-info">
-                  <div>
-                    <p class="font-semibold">{gettext("Confirm your lending")}</p>
-                    <p class="text-sm">
-                      {gettext("You'll lend")} {money(
-                        String.to_integer(@pending_lend.amount_cents),
-                        "USD",
-                        @locale
-                      )} {gettext("to")} {@profile.borrower_name}.
-                    </p>
-                    <p class="text-xs opacity-70">
-                      {gettext("Demo — no real money moves. Repayments are simulated.")}
-                    </p>
+                <p id="lend-remaining" class="font-semibold">
+                  {Contribution.remaining(Lending.Loan.remaining_cents(@profile.loan), @locale)}
+                </p>
+                <.form :if={!@pending_lend} for={@lend_form} id="lend-form" phx-submit="lend_action">
+                  <div class="flex flex-wrap items-end gap-x-3">
+                    <.input
+                      field={@lend_form[:amount_cents]}
+                      id="lend-amount"
+                      type="select"
+                      prompt={
+                        if @lend_form[:amount_cents].value == "", do: gettext("Choose an amount")
+                      }
+                      required
+                      label={gettext("Amount")}
+                      class="select select-bordered w-full"
+                      options={
+                        for amount <- Lending.Loan.choices(@profile.loan, LoanReturn.amounts()),
+                            do: {money(amount, "USD", @locale), amount}
+                      }
+                    />
+                    <.input
+                      :if={@my_teams != []}
+                      field={@lend_form[:team_id]}
+                      id="lend-team"
+                      type="select"
+                      label={gettext("Lend with a team")}
+                      class="select select-bordered w-full"
+                      options={[{gettext("Just me"), ""} | Enum.map(@my_teams, &{&1.name, &1.id})]}
+                    />
                   </div>
-                  <button type="button" phx-click="confirm_lend" class="btn btn-primary btn-sm">
-                    {gettext("Confirm")}
-                  </button>
-                  <button type="button" phx-click="cancel_lend" class="btn btn-ghost btn-sm">
-                    {gettext("Cancel")}
-                  </button>
+                  <.contribution_actions>
+                    <button id="add-to-basket" name="action" value="basket" class="btn btn-outline">
+                      <.icon name="hero-shopping-cart" class="size-4" /> {gettext("Add to basket")}
+                    </button>
+                    <button id="lend-now" name="action" value="lend" class="btn btn-primary">
+                      <.icon name="hero-heart" class="size-4" /> {gettext("Lend now")}
+                    </button>
+                  </.contribution_actions>
+                </.form>
+                <div :if={@pending_lend} id="lend-preview" class="space-y-2" aria-live="polite">
+                  <p class="font-semibold">{gettext("Confirm your lending")}</p>
+                  <p>
+                    {gettext("Lend %{amount} to %{name}?",
+                      amount: money(@pending_lend.amount, "USD", @locale),
+                      name: @profile.borrower_name
+                    )}
+                  </p>
+                  <p
+                    :for={team <- @my_teams}
+                    :if={to_string(team.id) == @pending_lend.params["team_id"]}
+                  >
+                    {team.name}
+                  </p>
+                  <p class="text-sm text-base-content/70">
+                    {gettext("Demo — no real money moves. Repayments are simulated.")}
+                  </p>
+                  <.contribution_actions>
+                    <button
+                      id="confirm-lend"
+                      phx-click="confirm_lend"
+                      phx-value-proposal={@pending_lend.id}
+                      class="btn btn-primary"
+                    >
+                      {gettext("Confirm")}
+                    </button>
+                    <button id="cancel-lend" phx-click="cancel_lend" class="btn btn-ghost">
+                      {gettext("Cancel")}
+                    </button>
+                  </.contribution_actions>
                 </div>
-              </form>
+              </div>
 
               <div
                 :if={
@@ -389,36 +500,33 @@ defmodule KivaWeb.LoanLive.Show do
                 }
                 class="mt-3"
               >
-                <.link href={~p"/login"} class="btn btn-primary btn-sm">
+                <.link
+                  id="loan-sign-in"
+                  href={@login_path}
+                  class="btn btn-primary min-h-11 h-auto py-2 whitespace-normal"
+                >
                   <.icon name="hero-heart" class="size-4" /> {gettext("Lend to")} {@profile.borrower_name}
                 </.link>
                 <p class="text-xs text-base-content/50 mt-1 flex flex-wrap items-center gap-1.5">
                   {gettext("Sign in as a lender to lend.")}
-                  <span class="badge badge-ghost badge-sm font-normal font-mono">
-                    demo · lender@kredo.test / password
-                  </span>
                 </p>
-              </div>
-
-              <div
-                :if={!Lending.Loan.fundraising?(@profile.loan) && @profile.repayment.total_count > 0}
-                class="mt-3"
-              >
-                <.repayment_progress item={@profile} locale={@locale} />
-                <button
-                  :if={@current_user && @current_user.role in ["partner", "staff", "admin"]}
-                  phx-click="record_repayment"
-                  class="btn btn-xs btn-outline mt-1 w-fit"
-                >
-                  <.icon name="hero-banknotes" class="size-3" /> {gettext("Record next repayment")}
-                </button>
               </div>
 
               <button
                 :if={
-                  @current_user && @current_user.role in ["partner", "staff", "admin"] &&
-                    is_nil(@profile.loan.disbursed_at)
+                  Lending.manages_loan?(@current_user, @profile.loan) and
+                    Lending.due?(@profile.next_payment)
                 }
+                id="record-repayment"
+                phx-click="record_repayment"
+                phx-value-installment_id={@profile.next_payment.id}
+                class="btn btn-sm btn-outline mt-2 w-fit"
+              >
+                <.icon name="hero-banknotes" class="size-4" /> {gettext("Record next repayment")}
+              </button>
+              <button
+                :if={Lending.can_disburse?(@current_user, @profile.loan)}
+                id="record-disbursal"
                 phx-click="record_disbursal"
                 class="btn btn-xs btn-outline mt-2 w-fit"
               >
@@ -487,7 +595,10 @@ defmodule KivaWeb.LoanLive.Show do
 
       <section :if={@profile.risk_summary_public} class="mt-4">
         <h2 class="text-xl font-semibold">{gettext("Risk & trust")}</h2>
-        <p class="mt-1">{@profile.risk_summary_public}</p>
+        <p class="mt-1">{KivaWeb.ApplicationComponents.risk_label(@profile.risk_summary_public)}</p>
+        <p :if={!Kiva.LoanApplications.placeholder?(@profile.risk_summary_public)} class="mt-1">
+          {@profile.risk_summary_public}
+        </p>
       </section>
 
       <section class="mt-6">
@@ -701,8 +812,12 @@ defmodule KivaWeb.LoanLive.Show do
         </div>
       </section>
 
-      <section :if={@profile.schedule} class="mt-6">
-        <h2 class="text-xl font-semibold">{gettext("Repayment schedule")}</h2>
+      <section :if={@profile.schedule} id="repayment-schedule" class="mt-6">
+        <h2 class="text-xl font-semibold">
+          {if @profile.loan.status in ["fundraising", "funded"],
+            do: gettext("Planned repayment schedule"),
+            else: gettext("Repayment schedule")}
+        </h2>
         <p :if={@profile.repayment_summary} class="text-sm text-base-content/70">
           {@profile.repayment_summary}
         </p>
@@ -710,7 +825,7 @@ defmodule KivaWeb.LoanLive.Show do
           <table class="table table-sm">
             <thead>
               <tr>
-                <th>{gettext("Due")}</th>
+                <th>{gettext("Scheduled date")}</th>
                 <th>{gettext("Amount")}</th>
                 <th>{gettext("Status")}</th>
               </tr>

@@ -8,77 +8,71 @@ defmodule Kiva.Portfolio do
   alias Kiva.{Audit, Pagination}
 
   def lend(user, loan_id, amount_cents, team_id \\ nil) do
-    # The loan row is locked for the whole read-decide-write: the last dollar and a
-    # concurrent disbursal both decide the loan's next status from what they read,
-    # and whichever ran on a stale copy would strand a funded, disbursed loan
-    # outside repayment.
-    {:ok, {lend, loan, crossed_to_funded?}} =
-      Repo.transaction(fn ->
-        loan = Repo.one!(from l in Loan, where: l.id == ^loan_id, lock: "FOR UPDATE")
+    case contribute(user, loan_id, amount_cents, team_id) do
+      {:ok, lend, _receipt} ->
+        lend
 
-        unless Loan.lendable?(loan) do
-          raise ArgumentError,
-                "cannot lend to loan #{loan.id} (#{loan.slug}): status #{loan.status} is not fundraising"
-        end
+      {:error, reason} ->
+        raise ArgumentError, "cannot lend to loan #{loan_id}: #{inspect(reason)}"
+    end
+  end
 
+  @doc "The receipt, totals, notices and audit all describe the same locked transition."
+  def contribute(user, loan_id, amount_cents, team_id) do
+    Kiva.Lending.with_locked_loan(loan_id, fn loan ->
+      with :ok <- Loan.check_amount(loan, amount_cents) do
         lend =
           %Lend{}
           |> Lend.changeset(%{
             user_id: uid(user),
-            loan_id: loan_id,
+            loan_id: loan.id,
             amount_cents: amount_cents,
             lending_team_id: team_id
           })
           |> Repo.insert!()
 
-        new_funded = min(loan.loan_amount_cents, loan.funded_amount_cents + amount_cents)
-        fully_funded? = new_funded >= loan.loan_amount_cents
+        funded = loan.funded_amount_cents + lend.amount_cents
+        full? = funded == loan.loan_amount_cents
+        status = if full?, do: Kiva.Lending.status_on_full_funding(loan), else: loan.status
 
-        status =
-          if fully_funded?,
-            do: Kiva.Lending.status_on_full_funding(loan),
-            else: loan.status
-
-        loan
-        |> Ecto.Changeset.change(funded_amount_cents: new_funded, status: status)
-        |> Repo.update!()
-
-        {lend, loan, fully_funded? and loan.funded_amount_cents < loan.loan_amount_cents}
-      end)
-
-    # Reveal: tell every lender of this loan when it crosses to fully funded.
-    if crossed_to_funded? do
-      Kiva.Notifications.notify_loan_lenders(
-        loan_id,
-        "loan_funded",
-        "Fully funded! 🎉",
-        "A loan you supported is now fully funded.",
-        "/loans/#{loan.slug}"
-      )
-    end
-
-    if team_id do
-      case Repo.get(Team, team_id) do
-        nil ->
-          :ok
-
-        team ->
-          team
-          |> Ecto.Changeset.change(total_lent_cents: team.total_lent_cents + amount_cents)
+        updated =
+          loan
+          |> Ecto.Changeset.change(funded_amount_cents: funded, status: status)
           |> Repo.update!()
+
+        if team_id do
+          {1, _} =
+            Repo.update_all(from(t in Team, where: t.id == ^team_id),
+              inc: [total_lent_cents: lend.amount_cents],
+              set: [updated_at: DateTime.utc_now(:second)]
+            )
+        end
+
+        if full?, do: Kiva.Notifications.loan_changed(updated, "loan_funded")
+
+        receipt = %{
+          lend_id: lend.id,
+          target_type: "loan",
+          target_id: loan.id,
+          slug: loan.slug,
+          amount_cents: lend.amount_cents,
+          before_percent: Kiva.Lending.funded_percent(loan),
+          after_percent: Kiva.Lending.funded_percent(updated),
+          remaining_cents: Loan.remaining_cents(updated)
+        }
+
+        Audit.record(%{
+          event_type: "loan.lent",
+          actor_user_id: uid(user),
+          target_type: "loan",
+          target_id: to_string(loan.id),
+          summary: "Lent #{lend.amount_cents} cents",
+          metadata: receipt
+        })
+
+        {:ok, lend, receipt}
       end
-    end
-
-    Audit.record(%{
-      event_type: "loan.lent",
-      actor_user_id: uid(user),
-      target_type: "loan",
-      target_id: to_string(loan_id),
-      summary: "Lent #{amount_cents} cents",
-      metadata: %{amount_cents: amount_cents}
-    })
-
-    lend
+    end)
   end
 
   def list_user_lendings(user_id) do
@@ -109,14 +103,19 @@ defmodule Kiva.Portfolio do
     end)
   end
 
+  @doc "Cumulative share of paid principal per contribution, capped and rounded to the nearest cent."
+  def returned_cents(paid, amount, funded) when funded > 0,
+    do: min(amount, div(2 * paid * amount + funded, 2 * funded))
+
+  def returned_cents(_, _, _), do: 0
+
   def portfolio_summary(user_id) do
     lendings = list_user_lendings(user_id)
 
     breakdown =
       Enum.map(lendings, fn l ->
         repaid = Kiva.Lending.loan_repaid_cents(l.loan)
-        funded = max(l.loan.funded_amount_cents, 1)
-        returned = min(l.amount_cents, round(repaid * l.amount_cents / funded))
+        returned = returned_cents(repaid, l.amount_cents, l.loan.funded_amount_cents)
         %{lending: l, returned_cents: returned}
       end)
 
@@ -126,7 +125,7 @@ defmodule Kiva.Portfolio do
       count: length(lendings),
       total_cents: Enum.sum(Enum.map(lendings, & &1.amount_cents)),
       returned_cents: returned,
-      available_to_relend_cents: returned,
+      available_to_relend_cents: nil,
       lendings: lendings,
       breakdown: breakdown
     }
@@ -149,7 +148,7 @@ defmodule Kiva.Portfolio do
           where: l.user_id == ^user_id,
           select:
             fragment(
-              "COALESCE(SUM(LEAST(?, (COALESCE(?,0)::numeric * ? / GREATEST(?,1)))),0)::bigint",
+              "COALESCE(SUM(LEAST(?, ROUND(COALESCE(?,0)::numeric * ? / GREATEST(?,1)))),0)::bigint",
               l.amount_cents,
               rp.repaid,
               l.amount_cents,
@@ -196,7 +195,7 @@ defmodule Kiva.Portfolio do
       count: Repo.aggregate(base, :count),
       total_cents: Repo.aggregate(base, :sum, :amount_cents) || 0,
       returned_cents: returned,
-      available_to_relend_cents: returned,
+      available_to_relend_cents: nil,
       countries: Enum.map(country_counts, & &1.code),
       country_counts: country_counts,
       borrower_count: borrower_count,
@@ -230,8 +229,7 @@ defmodule Kiva.Portfolio do
     |> Repo.all()
     |> Enum.map(fn l ->
       loan = l.loan
-      funded = max(loan.funded_amount_cents, 1)
-      repaid = Kiva.Lending.loan_repaid_cents(loan)
+      progress = Kiva.Lending.repayment_progress(loan)
 
       %{
         slug: loan.slug,
@@ -240,8 +238,9 @@ defmodule Kiva.Portfolio do
         country: loan.country_code,
         sector: Kiva.Taxonomy.name(loan.sector, locale),
         amount_cents: l.amount_cents,
-        returned_cents: min(l.amount_cents, round(repaid * l.amount_cents / funded)),
-        progress: Kiva.Lending.repayment_progress(loan),
+        returned_cents:
+          returned_cents(progress.paid_cents, l.amount_cents, loan.funded_amount_cents),
+        progress: if(Kiva.Lending.show_repayments?(loan, progress), do: progress),
         status: loan.status,
         cursor: Pagination.encode({l.inserted_at, l.id})
       }
@@ -369,7 +368,7 @@ defmodule Kiva.Portfolio do
           lent_cents: coalesce(sum(l.amount_cents), 0),
           returned_cents:
             fragment(
-              "COALESCE(SUM(LEAST(?, (COALESCE(?,0)::numeric * ? / GREATEST(?,1)))),0)::bigint",
+              "COALESCE(SUM(LEAST(?, ROUND(COALESCE(?,0)::numeric * ? / GREATEST(?,1)))),0)::bigint",
               l.amount_cents,
               rp.repaid,
               l.amount_cents,
@@ -423,7 +422,7 @@ defmodule Kiva.Portfolio do
         total_cents: coalesce(sum(l.amount_cents), 0),
         returned_cents:
           fragment(
-            "COALESCE(SUM(LEAST(?, (COALESCE(?,0)::numeric * ? / GREATEST(?,1)))),0)::bigint",
+            "COALESCE(SUM(LEAST(?, ROUND(COALESCE(?,0)::numeric * ? / GREATEST(?,1)))),0)::bigint",
             l.amount_cents,
             rp.repaid,
             l.amount_cents,

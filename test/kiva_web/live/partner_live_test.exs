@@ -31,7 +31,7 @@ defmodule KivaWeb.PartnerLiveTest do
     conn = log_in(conn, user)
     {:ok, view, _} = live(conn, ~p"/partner")
     view |> element("button[phx-value-borrower-id='#{borrower.id}']") |> render_click()
-    html = view |> element("button[phx-click='submit_review']") |> render_click()
+    html = view |> form("#loan-draft") |> render_submit()
     assert html =~ "Not ready to submit"
   end
 
@@ -53,7 +53,7 @@ defmodule KivaWeb.PartnerLiveTest do
     conn = log_in(conn, base.user)
     {:ok, _view, html} = live(conn, ~p"/partner")
     assert html =~ "Please add the borrower photo"
-    assert html =~ "Address changes"
+    assert html =~ "Correct application"
   end
 
   test "partner dashboard shows stats and repayments due", %{conn: conn, user: user, loan: loan} do

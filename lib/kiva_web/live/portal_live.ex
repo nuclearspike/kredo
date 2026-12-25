@@ -7,24 +7,97 @@ defmodule KivaWeb.PortalLive do
   def mount(_params, _session, socket) do
     borrower = Borrowers.get_by_user(socket.assigns.current_user.id)
 
-    socket =
-      socket
-      |> assign(page_title: gettext("My portal"), borrower: borrower)
-      |> assign(
-        loans:
-          (borrower && Lending.list_loans_for_borrower(borrower.id, socket.assigns.locale)) || [],
-        messages:
-          (borrower && Messaging.list_for_borrower(borrower.id, socket.assigns.locale)) || []
-      )
+    loans =
+      if borrower,
+        do: Lending.list_loans_for_borrower(borrower.id, socket.assigns.locale),
+        else: []
 
-    {:ok, socket}
+    current = List.first(loans)
+
+    latest =
+      current &&
+        Kiva.Notifications.latest_for_borrower(socket.assigns.current_user.id, current.loan.id)
+
+    if connected?(socket) && latest && is_nil(latest.read_at) do
+      Kiva.Commands.execute("read_notifications", socket.assigns.current_user, %{
+        "ids" => [latest.id]
+      })
+    end
+
+    messages =
+      if borrower, do: Messaging.list_for_borrower(borrower.id, socket.assigns.locale), else: []
+
+    {:ok,
+     socket
+     |> assign(
+       page_title: gettext("My portal"),
+       borrower: borrower,
+       current: current,
+       latest: latest,
+       older_count: max(length(loans) - 1, 0),
+       messages: messages
+     )
+     |> stream(:older_loans, Enum.drop(loans, 1), dom_id: &"older-loan-#{&1.loan.id}")}
   end
 
-  defp next_payment(%{schedule: %{items: items}}) when is_list(items) do
-    Enum.find(items, &(&1.status == "scheduled")) || List.first(items)
+  defp portal_loan(assigns) do
+    ~H"""
+    <article id={@id} class="card bg-base-100 border border-base-200 mt-4">
+      <div class="card-body gap-3 p-5 sm:p-6">
+        <div class="flex items-center gap-2 flex-wrap">
+          <h2 class="wrap-anywhere font-display font-semibold text-xl text-secondary">
+            {if @item.loan.status in ["changes_requested", "submitted_to_staff", "staff_review"],
+              do: gettext("Loan application"),
+              else: @item.title}
+          </h2>
+          <span class={["badge border-0", loan_status_color(@item.loan.status)]}>
+            {loan_status_label(@item.loan.status)}
+          </span>
+          <span
+            :if={
+              @item.fallback_used and
+                @item.loan.status not in ["changes_requested", "submitted_to_staff", "staff_review"]
+            }
+            class="badge badge-warning badge-sm"
+          >
+            {String.upcase(@item.resolved_locale || "en")}
+          </span>
+        </div>
+        <p :if={@item.loan.status == "changes_requested"} data-application="changes_requested">
+          {gettext("Your partner will correct the application. You do not need to do anything.")}
+        </p>
+        <p
+          :if={@item.loan.status in ["submitted_to_staff", "staff_review"]}
+          data-application="submitted"
+        >
+          {gettext("Staff will check your application and its translations. No payment is due.")}
+        </p>
+        <.loan_facts
+          :if={@item.loan.status not in ["changes_requested", "submitted_to_staff", "staff_review"]}
+          item={@item}
+          locale={@locale}
+        />
+        <.funding_bar :if={Lending.Loan.fundraising?(@item.loan)} item={@item} locale={@locale} />
+        <.repayment_progress item={@item} locale={@locale} />
+        <p :if={@latest} id="portal-update" class="border-t border-base-200 pt-3 text-sm">
+          <span class="font-medium">
+            {gettext("Latest change")} · {fmt_date(@latest.inserted_at, @locale)}
+          </span>
+          <span class="block">
+            <%= case @latest.type do %>
+              <% "repayment" -> %>
+                <.payment_change note={@latest} locale={@locale} currency={@item.loan.currency_code} />
+              <% "disbursal" -> %>
+                {disbursal_label("direct_disbursed")}
+              <% type when type in ["loan_funded","application_changes","application_submitted","loan_approved"] -> %>
+                {notif_title(@latest)}
+            <% end %>
+          </span>
+        </p>
+      </div>
+    </article>
+    """
   end
-
-  defp next_payment(_), do: nil
 
   def render(assigns) do
     ~H"""
@@ -43,34 +116,28 @@ defmodule KivaWeb.PortalLive do
         {gettext("Your account is not linked to a borrower profile yet.")}
       </div>
 
-      <p :if={@borrower} class="text-base-content/70">
-        {gettext("Welcome")}, {Borrowers.display_name(@borrower, @locale)}. {gettext(
-          "Here are your loans in your language."
-        )}
-      </p>
+      <.portal_loan
+        :if={@current}
+        id="current-loan"
+        item={@current}
+        latest={@latest}
+        locale={@locale}
+      />
 
-      <div :for={loan <- @loans} class="card bg-base-100 border border-base-200 mt-4">
-        <div class="card-body">
-          <div class="flex items-center gap-2 flex-wrap">
-            <h2 class="card-title text-lg">{loan.title}</h2>
-            <span class="badge badge-ghost">{status_label(loan.loan.status)}</span>
-            <span :if={loan.fallback_used} class="badge badge-warning badge-sm">
-              {String.upcase(loan.resolved_locale || "en")}
-            </span>
-          </div>
-          <.funding_bar :if={Lending.Loan.fundraising?(loan.loan)} item={loan} locale={@locale} />
-          <.repayment_progress
-            :if={!Lending.Loan.fundraising?(loan.loan)}
-            item={loan}
+      <details :if={@older_count > 0} id="older-loans" class="mt-4">
+        <summary class="cursor-pointer py-3 font-semibold text-primary hover:underline">
+          {gettext("Older loans (%{count})", count: @older_count)}
+        </summary>
+        <div id="loan-history" phx-update="stream">
+          <.portal_loan
+            :for={{id, item} <- @streams.older_loans}
+            id={id}
+            item={item}
+            latest={nil}
             locale={@locale}
           />
-          <div :if={next_payment(loan)} class="text-sm mt-2">
-            {gettext("Next repayment")}:
-            <span class="font-semibold">{next_payment(loan).due_on}</span>
-            — {money(next_payment(loan).amount_cents, loan.loan.currency_code, @locale)}
-          </div>
         </div>
-      </div>
+      </details>
 
       <div :if={@borrower} class="mt-8">
         <h2 class="text-xl font-semibold">{gettext("Messages of encouragement")}</h2>

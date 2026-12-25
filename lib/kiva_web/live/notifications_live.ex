@@ -1,15 +1,40 @@
 defmodule KivaWeb.NotificationsLive do
-  @moduledoc "Item 3 — the lender reveal feed (funded loans, repayments)."
+  @moduledoc "Recipient-scoped tasks and loan news, newest first within each group."
   use KivaWeb, :live_view
 
-  alias Kiva.Notifications
+  alias Kiva.{Commands, Notifications}
 
   def mount(_params, _session, socket) do
-    uid = socket.assigns.current_user.id
-    notes = Notifications.list_for_user(uid)
-    # Viewing the feed marks everything read (clears the bell badge).
-    Notifications.mark_all_read(uid)
-    {:ok, assign(socket, page_title: gettext("Notifications"), notifications: notes)}
+    {:ok,
+     socket
+     |> assign(page_title: gettext("Notifications"), tasks?: false, news?: false)
+     |> load_page(nil)}
+  end
+
+  def handle_event("older", _, %{assigns: %{before_id: nil}} = socket), do: {:noreply, socket}
+
+  def handle_event("older", _, socket),
+    do: {:noreply, load_page(socket, socket.assigns.before_id)}
+
+  defp load_page(socket, before_id) do
+    user = socket.assigns.current_user
+    page = Notifications.page(user.id, before_id)
+    {tasks, news} = Enum.split_with(page.notes, &(&1.type == "changes_requested"))
+    unread = for n <- page.notes, is_nil(n.read_at), do: n.id
+
+    if connected?(socket) and unread != [] do
+      Commands.execute("read_notifications", user, %{"ids" => unread})
+    end
+
+    socket
+    |> assign(
+      before_id: page.before_id,
+      unread: Notifications.unread_count(user.id),
+      tasks?: socket.assigns.tasks? or tasks != [],
+      news?: socket.assigns.news? or news != []
+    )
+    |> stream(:tasks, tasks)
+    |> stream(:news, news)
   end
 
   defp icon_for("loan_funded"), do: "hero-check-badge"
@@ -21,6 +46,21 @@ defmodule KivaWeb.NotificationsLive do
   defp icon_for("changes_requested"), do: "hero-exclamation-triangle"
   defp icon_for(_), do: "hero-bell"
 
+  defp entry(assigns) do
+    ~H"""
+    <li
+      id={@id}
+      class={[
+        "rounded-xl bg-base-100 border p-4 flex items-start gap-3",
+        if(is_nil(@note.read_at), do: "border-primary", else: "border-base-200")
+      ]}
+    >
+      <.icon name={icon_for(@note.type)} class="size-6 text-primary shrink-0" />
+      <.notification note={@note} locale={@locale} />
+    </li>
+    """
+  end
+
   def render(assigns) do
     ~H"""
     <Layouts.app
@@ -28,39 +68,31 @@ defmodule KivaWeb.NotificationsLive do
       current_user={@current_user}
       locale={@locale}
       live_chat={true}
+      unread={@unread}
       page="notifications"
     >
-      <h1 class="font-display text-3xl sm:text-4xl font-semibold text-secondary">
+      <h1
+        lang={@locale}
+        class="font-display hyphens-auto wrap-anywhere text-2xl sm:text-4xl font-semibold text-secondary"
+      >
         {gettext("Notifications")}
       </h1>
 
-      <div :if={@notifications == []} class="text-base-content/50 py-8">
+      <div :if={!@tasks? and !@news?} class="text-base-content/50 py-8">
         {gettext("No notifications yet. Lend to a loan, then watch it fund and repay.")}
       </div>
 
-      <ul class="space-y-2 mt-4">
-        <li
-          :for={n <- @notifications}
-          class={[
-            "card bg-base-100 border",
-            (is_nil(n.read_at) && "border-primary") || "border-base-200"
-          ]}
-        >
-          <div class="card-body p-3 flex-row items-start gap-3">
-            <.icon name={icon_for(n.type)} class="size-6 text-primary shrink-0" />
-            <div class="flex-1">
-              <p class="font-semibold">{notif_title(n)}</p>
-              <p class="text-sm text-base-content/70">{notif_body(n)}</p>
-              <.link :if={n.link} navigate={n.link} class="link link-primary text-xs">
-                {gettext("View")} →
-              </.link>
-            </div>
-            <span class="text-xs text-base-content/40">
-              {Calendar.strftime(n.inserted_at, "%b %d")}
-            </span>
-          </div>
-        </li>
+      <h2 :if={@tasks?} class="text-xl font-semibold mt-6">{gettext("Tasks")}</h2>
+      <ul id="tasks" phx-update="stream" class="space-y-2 mt-2">
+        <.entry :for={{id, note} <- @streams.tasks} id={id} note={note} locale={@locale} />
       </ul>
+      <h2 :if={@news?} class="text-xl font-semibold mt-6">{gettext("News")}</h2>
+      <ul id="news" phx-update="stream" class="space-y-2 mt-2">
+        <.entry :for={{id, note} <- @streams.news} id={id} note={note} locale={@locale} />
+      </ul>
+      <button :if={@before_id} id="older-notifications" phx-click="older" class="btn btn-outline mt-4">
+        {gettext("Older notifications")}
+      </button>
     </Layouts.app>
     """
   end

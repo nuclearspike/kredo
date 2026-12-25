@@ -1,6 +1,7 @@
 defmodule Kiva.ProvenanceTest do
   use Kiva.DataCase, async: true
 
+  import ExUnit.CaptureLog
   import Kiva.LendingFixtures
   alias Kiva.{Accounts, Provenance, Translation}
   alias Kiva.Provenance.{Event, Fabricator}
@@ -71,25 +72,125 @@ defmodule Kiva.ProvenanceTest do
   end
 
   test "record_side_effect swallows invalid attrs without raising" do
-    assert :error = Provenance.record_side_effect(%{event_type: "nope"})
-    assert :error = Provenance.record_side_effect(%{})
+    log =
+      capture_log(fn ->
+        assert :error = Provenance.record_side_effect(%{event_type: "nope"})
+        assert :error = Provenance.record_side_effect(%{})
+      end)
+
+    assert log =~ "provenance side-effect write failed:"
   end
 
-  test "record_side_effect swallows raises from the insert itself (best-effort contract)" do
+  test "record_side_effect stringifies non-JSON-encodable payload values instead of losing the event" do
     %{loan: loan} = loan_fixture()
 
-    # A PID cannot be JSON-encoded, so the insert raises rather than returning
-    # a changeset error — the best-effort wrapper must still swallow it.
-    assert :error =
+    # PIDs, refs, functions, tuples, unloaded associations, raw binaries: none
+    # of these are JSON-encodable, so unsanitized they would raise inside the
+    # insert and the event would be silently dropped (provenance incompleteness).
+    log =
+      capture_log(fn ->
+        assert {:ok, event} =
+                 Provenance.record_side_effect(%{
+                   loan_id: loan.id,
+                   subject_type: "listing",
+                   event_type: "listing.submitted",
+                   occurred_at: DateTime.utc_now() |> DateTime.truncate(:second),
+                   actor_kind: "system",
+                   actor_name: "sanitizer test",
+                   tool: %{owner: self()},
+                   location: %{trace: {:node, node()}},
+                   details: %{
+                     pid: self(),
+                     ref: make_ref(),
+                     fun: &String.length/1,
+                     assoc: %Ecto.Association.NotLoaded{__field__: :loan, __cardinality__: :one},
+                     raw: <<0xFF, 0xFE>>,
+                     nested: %{self() => [self(), {1, "two"}]},
+                     keep: "plain"
+                   }
+                 })
+
+        # Persisted, not merely returned — reload from the database.
+        stored = Kiva.Repo.get!(Event, event.id)
+        assert stored.details["pid"] == inspect(self())
+        assert stored.details["ref"] =~ "#Reference<"
+        assert stored.details["fun"] =~ "String.length/1"
+        assert stored.details["assoc"] =~ "Ecto.Association.NotLoaded"
+        assert stored.details["raw"] == inspect(<<0xFF, 0xFE>>)
+        assert stored.details["nested"][inspect(self())] == [inspect(self()), [1, "two"]]
+        assert stored.details["keep"] == "plain"
+        assert stored.tool["owner"] == inspect(self())
+        assert stored.location["trace"] == ["node", to_string(node())]
+      end)
+
+    refute log =~ "provenance side-effect write raised"
+  end
+
+  test "record_side_effect collapses a payload whose encoder impl raises mid-encode" do
+    %{loan: loan} = loan_fixture()
+
+    # A struct with a real (consolidated) Jason.Encoder impl passes the
+    # sanitizer's impl check whole — then the impl itself raises during the
+    # encode (here: a DateTime whose calendar module does not exist). This is
+    # the shape the verify-encode fallback exists for.
+    payload = %{DateTime.utc_now() | calendar: :no_such_calendar}
+
+    log =
+      capture_log(fn ->
+        assert {:ok, event} =
+                 Provenance.record_side_effect(%{
+                   loan_id: loan.id,
+                   subject_type: "listing",
+                   event_type: "listing.submitted",
+                   occurred_at: DateTime.utc_now() |> DateTime.truncate(:second),
+                   actor_kind: "system",
+                   actor_name: "raising encoder test",
+                   details: %{payload: payload}
+                 })
+
+        # The field collapsed to a still-castable map carrying the inspect
+        # string — lossy, but the event survived and is reloadable.
+        stored = Kiva.Repo.get!(Event, event.id)
+        assert %{"unencodable" => s} = stored.details
+        assert s =~ "no_such_calendar"
+      end)
+
+    refute log =~ "provenance side-effect write raised"
+  end
+
+  test "record_side_effect swallows raises from the write path (best-effort contract)" do
+    %{loan: loan} = loan_fixture()
+
+    log =
+      capture_log(fn ->
+        # Pre-insert raise: keyword-list params make Ecto's cast blow up.
+        assert :error = Provenance.record_side_effect(loan_id: 1, subject_type: "listing")
+
+        # Insert-time raise: a bare spawn carries no $callers entry, so the
+        # sandbox denies it a connection and Repo.insert raises
+        # DBConnection.OwnershipError — a genuine infrastructure failure.
+        parent = self()
+
+        spawn(fn ->
+          send(
+            parent,
+            {:side_effect_result,
              Provenance.record_side_effect(%{
                loan_id: loan.id,
                subject_type: "listing",
                event_type: "listing.submitted",
                occurred_at: DateTime.utc_now() |> DateTime.truncate(:second),
-               actor_kind: "human",
-               actor_name: "raiser",
-               details: %{pid: self()}
-             })
+               actor_kind: "system",
+               actor_name: "orphan process",
+               details: %{}
+             })}
+          )
+        end)
+
+        assert_receive {:side_effect_result, :error}, 5_000
+      end)
+
+    assert log =~ "provenance side-effect write raised:"
   end
 
   describe "live command hooks" do

@@ -36,6 +36,9 @@ config :kiva, Kiva.Repo,
   # ownership timeout — together they fix the intermittent
   # "queued and checked out for longer than 15000ms" sandbox flake under load.
   pool_size: System.schedulers_online() * 2 + 8,
+  # LiveView preload tasks share one sandbox connection per owner. Under load
+  # the proxy dropped a queued read after 109 ms, before the query timeout.
+  queue_target: 1_000,
   ownership_timeout: 120_000,
   # The actual flake was the pool *checkout* timeout (DBConnection default 15s):
   # under CPU starvation a sandbox owner can't acquire/begin its connection in

@@ -7,19 +7,21 @@ defmodule KivaWeb.AdminLive do
   use KivaWeb, :live_view
 
   alias Kiva.{Commands, Lending, Translation, Permissions, Audit, AI}
+  import KivaWeb.ApplicationComponents
 
   def mount(_params, _session, socket) do
     {:ok,
      socket
      |> assign(page_title: gettext("Admin"), event_filter: "", selected_conv: nil)
+     |> assign(tx_filter: :all, loan_page: %{page: 1}, tx_page: %{page: 1})
+     |> stream_configure(:applications, dom_id: &"application-#{&1.loan.id}")
+     |> stream_configure(:translations, dom_id: &"translation-#{&1.entity_type}-#{&1.lc_id}")
      |> load()}
   end
 
   defp load(socket) do
     assign(socket,
       analytics: Kiva.Analytics.overview(socket.assigns.locale),
-      review_queue: Lending.review_queue(socket.assigns.locale),
-      tx_queue: Translation.list_review_queue(),
       outliers: Permissions.list_outliers(),
       moderation_queue: Kiva.Messaging.list_moderation_queue(socket.assigns.locale),
       partners: Kiva.Partners.list_localized_partners(socket.assigns.locale),
@@ -27,43 +29,105 @@ defmodule KivaWeb.AdminLive do
       ai_calls: AI.recent_tool_calls(25),
       events: Audit.list_events(limit: 25, event_type: socket.assigns.event_filter)
     )
+    |> load_reviews()
   end
 
-  def handle_event("approve_loan", %{"id" => id}, socket),
+  defp load_reviews(socket) do
+    loans = Lending.review_page(socket.assigns.locale, socket.assigns.loan_page.page)
+    tx = Translation.review_page(socket.assigns.tx_page.page, socket.assigns.tx_filter)
+
+    socket
+    |> assign(loan_page: Map.delete(loans, :entries), tx_page: Map.delete(tx, :entries))
+    |> stream(:applications, loans.entries, reset: true)
+    |> stream(:translations, tx.entries, reset: true)
+  end
+
+  def handle_event("review_page", %{"queue" => queue, "page" => page}, socket) do
+    key = if queue == "loans", do: :loan_page, else: :tx_page
+    {:noreply, socket |> assign(key, %{page: String.to_integer(page)}) |> load_reviews()}
+  end
+
+  def handle_event("filter_translations", params, socket) do
+    filter =
+      case params do
+        %{"loan" => id} -> {:loan, String.to_integer(id)}
+        %{"mine" => _} -> {:mine, socket.assigns.current_user.id}
+        _ -> :all
+      end
+
+    {:noreply, socket |> assign(tx_filter: filter, tx_page: %{page: 1}) |> load_reviews()}
+  end
+
+  def handle_event("approve_loan", %{"id" => id, "round" => round}, socket),
     do:
       run(
         socket,
         "approve_loan_listing",
-        %{"loan_id" => id},
+        %{"loan_id" => id, "review_round" => round},
         gettext("Loan approved and published.")
       )
 
-  def handle_event("request_changes", %{"loan_id" => id, "reason" => reason}, socket),
-    do:
-      run(
-        socket,
-        "request_loan_changes",
-        %{"loan_id" => id, "reason" => reason},
-        gettext("Changes requested — the partner was notified.")
-      )
+  def handle_event(
+        "request_changes",
+        %{"id" => id, "version" => round, "request" => request},
+        socket
+      ),
+      do:
+        run(
+          socket,
+          "request_loan_changes",
+          %{"loan_id" => id, "review_round" => round, "reason" => request["reason"]},
+          gettext("Changes requested — the partner was notified.")
+        )
 
-  def handle_event("approve_tx", %{"type" => type, "id" => id}, socket),
+  def handle_event("approve_tx", %{"type" => type, "id" => id, "version" => version}, socket),
     do:
       run(
         socket,
         "approve_translation",
-        %{"lc_entity_type" => type, "lc_id" => id},
+        %{"lc_entity_type" => type, "lc_id" => id, "version" => version},
         gettext("Translation approved.")
       )
 
-  def handle_event("reject_tx", %{"type" => type, "id" => id}, socket),
+  def handle_event("reject_other", %{"type" => type, "id" => id, "version" => version}, socket),
     do:
       run(
         socket,
         "reject_translation",
-        %{"lc_entity_type" => type, "lc_id" => id},
+        %{"lc_entity_type" => type, "lc_id" => id, "version" => version},
         gettext("Translation rejected.")
       )
+
+  def handle_event(
+        "reject_tx",
+        %{"id" => id, "version" => version, "request" => request},
+        socket
+      ),
+      do:
+        run(
+          socket,
+          "reject_translation",
+          %{
+            "lc_entity_type" => "loan",
+            "lc_id" => id,
+            "version" => version,
+            "reason" => request["reason"]
+          },
+          gettext("Correct the translation")
+        )
+
+  def handle_event(
+        "revise_tx",
+        %{"id" => id, "version" => version, "revision" => revision},
+        socket
+      ),
+      do:
+        run(
+          socket,
+          "revise_translation",
+          %{"lc_id" => id, "version" => version, "revision" => revision},
+          gettext("Revision sent for review.")
+        )
 
   def handle_event("advance_time", _, socket) do
     case Commands.execute("advance_demo_time", socket.assigns.current_user, %{}) do
@@ -132,20 +196,62 @@ defmodule KivaWeb.AdminLive do
 
   defp run(socket, command, params, ok_msg) do
     case Commands.execute(command, socket.assigns.current_user, params) do
-      {:ok, _} -> {:noreply, socket |> put_flash(:info, ok_msg) |> load()}
-      {:error, reason} -> {:noreply, socket |> put_flash(:error, error_message(reason)) |> load()}
+      {:ok, result}
+      when command in ~w(reject_translation revise_translation approve_translation approve_loan_listing request_loan_changes) ->
+        socket =
+          cond do
+            command == "reject_translation" and params["lc_entity_type"] == "loan" ->
+              assign(socket,
+                tx_filter: {:mine, socket.assigns.current_user.id},
+                tx_page: %{page: 1}
+              )
+
+            command == "revise_translation" ->
+              assign(socket, tx_filter: {:loan, result.loan_id}, tx_page: %{page: 1})
+
+            command in ~w(request_loan_changes approve_loan_listing) ->
+              assign(socket, tx_filter: :all, tx_page: %{page: 1})
+
+            true ->
+              socket
+          end
+
+        {:noreply,
+         socket
+         |> put_flash(:info, ok_msg)
+         |> load_reviews()
+         |> assign(events: Audit.list_events(limit: 25, event_type: socket.assigns.event_filter))}
+
+      {:ok, _} ->
+        {:noreply, socket |> put_flash(:info, ok_msg) |> load()}
+
+      {:error, :invalid_revision} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           gettext("Change the translation. Keep all the facts from the original.")
+         )}
+
+      {:error, {:ineligible, _check, :missing_reason}} ->
+        {:noreply, put_flash(socket, :error, gettext("Explain what must change."))}
+
+      {:error, reason} ->
+        {:noreply, socket |> put_flash(:error, error_message(reason)) |> load()}
     end
   end
 
-  # A reviewer needs to know which languages are still outstanding, not a
-  # tuple. Anything without a written message falls back to the raw term.
   defp error_message({:ineligible, _check, {:translations_pending, locales}}),
     do: translations_pending_message(locales)
 
   defp error_message({:translations_pending, locales}),
     do: translations_pending_message(locales)
 
-  defp error_message(reason), do: inspect(reason)
+  defp error_message({:ineligible, check, _})
+       when check in ~w(partner_review_complete risk_summary_present assigned_translation translation_awaiting_review translation_rejectable),
+       do: gettext("This review changed. Check the current version.")
+
+  defp error_message(_reason), do: gettext("Something went wrong!")
 
   defp translations_pending_message(locales) do
     names = Enum.map_join(locales, ", ", &locale_native_name/1)
@@ -168,6 +274,66 @@ defmodule KivaWeb.AdminLive do
       <h1 class="font-display text-3xl sm:text-4xl font-semibold text-secondary">
         {gettext("Staff & admin operations")}
       </h1>
+
+      <div class="application-work">
+        <section id="application-queue" class="mt-6" tabindex="-1">
+          <h2 class="text-xl font-semibold">{gettext("Loan review queue")}</h2>
+          <.review_nav name="loans" page={@loan_page} locale={@locale} />
+          <p :if={@loan_page.total == 0}>{gettext("No loans awaiting review.")}</p>
+          <div id="applications" phx-update="stream">
+            <.application
+              :for={{id, item} <- @streams.applications}
+              id={id}
+              item={item}
+              locale={@locale}
+            />
+          </div>
+        </section>
+        <section id="translation-queue" class="mt-8" tabindex="-1">
+          <h2 class="text-xl font-semibold">{gettext("Translation review queue")}</h2>
+          <div class="review-actions mt-3">
+            <button
+              id="all-translations"
+              class="action"
+              aria-pressed={to_string(@tx_filter == :all)}
+              phx-click="filter_translations"
+            >
+              {gettext("All translations")}
+            </button>
+            <button
+              id="my-corrections"
+              class="action"
+              aria-pressed={to_string(match?({:mine, _}, @tx_filter))}
+              phx-click="filter_translations"
+              phx-value-mine="true"
+            >
+              {gettext("My corrections")}
+            </button>
+          </div>
+          <.review_nav name="translations" page={@tx_page} locale={@locale} />
+          <p :if={@tx_page.total == 0}>
+            {if match?({:loan, _}, @tx_filter),
+              do: gettext("No translations need review for this loan."),
+              else: gettext("Nothing awaiting translation review.")}
+          </p>
+          <a
+            :if={match?({:loan, _}, @tx_filter)}
+            href={"#application-#{elem(@tx_filter,1)}"}
+            class="link link-primary"
+          >
+            {gettext("Return to the application")}
+          </a>
+          <div id="translation-reviews" phx-update="stream">
+            <.translation
+              :for={{id, item} <- @streams.translations}
+              id={id}
+              item={item}
+              locale={@locale}
+              actor={@current_user}
+            />
+          </div>
+        </section>
+      </div>
 
       <div :if={@current_user.role == "admin"} class="card bg-base-200 mt-2">
         <div class="card-body p-3 flex-row items-center justify-between flex-wrap gap-2">
@@ -243,143 +409,7 @@ defmodule KivaWeb.AdminLive do
         </div>
       </section>
 
-      <section class="mt-6">
-        <h2 class="text-xl font-semibold">
-          {gettext("Loan review queue")} <span class="badge">{length(@review_queue)}</span>
-        </h2>
-        <p :if={@review_queue == []} class="text-base-content/50">
-          {gettext("No loans awaiting review.")}
-        </p>
-        <div :for={item <- @review_queue} class="card bg-base-100 border border-base-200 mt-2">
-          <div class="card-body p-3 flex-row items-center justify-between flex-wrap gap-2">
-            <div>
-              <p class="font-semibold">{item.title}</p>
-              <p class="text-xs text-base-content/60">
-                {item.borrower_name} · {item.sector_name} · {status_label(item.loan.status)}
-              </p>
-            </div>
-            <div class="flex gap-2">
-              <button
-                class="btn btn-xs btn-primary"
-                phx-click="approve_loan"
-                phx-value-id={item.loan.id}
-              >
-                {gettext("Approve & publish")}
-              </button>
-              <button
-                class="btn btn-xs btn-outline"
-                onclick={"request_changes_modal_#{item.loan.id}.showModal()"}
-              >
-                {gettext("Request changes")}
-              </button>
-            </div>
-          </div>
-          <dialog id={"request_changes_modal_#{item.loan.id}"} class="modal">
-            <div class="modal-box">
-              <h3 class="font-display text-lg font-semibold text-secondary">
-                {gettext("Request changes")}
-              </h3>
-              <p class="text-sm text-base-content/60 mt-1">{item.title}</p>
-              <form phx-submit="request_changes" class="mt-3">
-                <input type="hidden" name="loan_id" value={item.loan.id} />
-                <textarea
-                  name="reason"
-                  placeholder={gettext("What needs to change before this can be published?")}
-                  class="textarea textarea-bordered w-full"
-                  rows="3"
-                ></textarea>
-                <div class="modal-action">
-                  <button
-                    type="button"
-                    class="btn btn-ghost"
-                    onclick={"request_changes_modal_#{item.loan.id}.close()"}
-                  >
-                    {gettext("Cancel")}
-                  </button>
-                  <button class="btn btn-primary">{gettext("Send back to partner")}</button>
-                </div>
-              </form>
-            </div>
-            <form method="dialog" class="modal-backdrop">
-              <button>{gettext("close")}</button>
-            </form>
-          </dialog>
-
-          <details :if={item.detail} class="px-3 pb-3 text-sm">
-            <summary class="cursor-pointer text-primary">{gettext("Review details")}</summary>
-            <div class="mt-2 space-y-2">
-              <div :if={item.detail.missing != []} class="alert alert-warning p-2 text-xs">
-                <.icon name="hero-exclamation-triangle" class="size-4" />
-                {gettext("Missing")}: {Enum.join(item.detail.missing, ", ")}
-              </div>
-              <p :if={item.detail.story}>
-                <span class="font-semibold">{gettext("Story")}:</span> {item.detail.story}
-              </p>
-              <p :if={item.detail.loan_use}>
-                <span class="font-semibold">{gettext("Use")}:</span> {item.detail.loan_use}
-              </p>
-              <p :if={item.detail.risk_summary}>
-                <span class="font-semibold">{gettext("Risk")}:</span> {item.detail.risk_summary}
-              </p>
-              <p :if={item.detail.repayment_summary}>
-                <span class="font-semibold">{gettext("Repayment")}:</span> {item.detail.repayment_summary}
-              </p>
-              <div>
-                <span class="font-semibold">{gettext("Translations")}:</span>
-                <span :for={t <- item.detail.translations} class="badge badge-sm badge-ghost ml-1">
-                  {t.locale}: {status_label(t.status)}{if t.is_source, do: " (src)"}
-                </span>
-              </div>
-            </div>
-          </details>
-        </div>
-      </section>
-
-      <section class="mt-8">
-        <h2 class="text-xl font-semibold">
-          {gettext("Translation review queue")} <span class="badge">{length(@tx_queue)}</span>
-        </h2>
-        <p :if={@tx_queue == []} class="text-base-content/50">
-          {gettext("Nothing awaiting translation review.")}
-        </p>
-        <table :if={@tx_queue != []} class="table table-sm mt-2">
-          <thead>
-            <tr>
-              <th>{gettext("Type")}</th>
-              <th>{gettext("Locale")}</th>
-              <th>{gettext("Preview")}</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :for={t <- @tx_queue}>
-              <td><span class="badge badge-sm badge-ghost">{t.entity_type}</span></td>
-              <td>{String.upcase(t.locale)}</td>
-              <td class="text-xs max-w-xs truncate">{t.snippet}</td>
-              <td class="flex gap-1">
-                <button
-                  class="btn btn-xs btn-success"
-                  phx-click="approve_tx"
-                  phx-value-type={t.entity_type}
-                  phx-value-id={t.lc_id}
-                >
-                  {gettext("Approve")}
-                </button>
-                <button
-                  class="btn btn-xs btn-error btn-outline"
-                  phx-click="reject_tx"
-                  phx-value-type={t.entity_type}
-                  phx-value-id={t.lc_id}
-                >
-                  {gettext("Reject")}
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-
-      <section :if={@current_user.role == "admin"} class="mt-8">
+      <section :if={@current_user.role == "admin"} class="mt-8 overflow-x-auto">
         <h2 class="text-xl font-semibold">{gettext("Partners & trustees")}</h2>
         <table class="table table-sm mt-2">
           <thead>
@@ -481,7 +511,7 @@ defmodule KivaWeb.AdminLive do
         </p>
       </section>
 
-      <section class="mt-8">
+      <section class="mt-8 overflow-x-auto">
         <h2 class="text-xl font-semibold">
           {gettext("Encouragement moderation")} <span class="badge">{length(@moderation_queue)}</span>
         </h2>
@@ -523,7 +553,7 @@ defmodule KivaWeb.AdminLive do
         </div>
       </section>
 
-      <section class="mt-8">
+      <section class="mt-8 overflow-x-auto">
         <h2 class="text-xl font-semibold">
           {gettext("Permission outliers")} <span class="badge">{length(@outliers)}</span>
         </h2>
@@ -563,7 +593,7 @@ defmodule KivaWeb.AdminLive do
         </table>
       </section>
 
-      <section class="mt-8">
+      <section class="mt-8 overflow-x-auto">
         <h2 class="text-xl font-semibold">
           {gettext("AI tool calls")} <span class="badge">{length(@ai_calls)}</span>
         </h2>
@@ -636,7 +666,7 @@ defmodule KivaWeb.AdminLive do
         </div>
       </section>
 
-      <section class="mt-8">
+      <section class="mt-8 overflow-x-auto">
         <h2 class="text-xl font-semibold">{gettext("Audit timeline")}</h2>
         <form id="audit-filter" phx-change="filter_audit" phx-submit="filter_audit" class="mt-2">
           <input

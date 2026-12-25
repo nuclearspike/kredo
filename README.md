@@ -194,7 +194,7 @@ mix test
 | Role | Email | Lands on |
 |---|---|---|
 | Borrower | `borrower@kredo.test` | `/portal` — her loans in her own language |
-| Lender | `lender@kredo.test` | `/portfolio` — impact and repayments |
+| Lender | `lender@kredo.test` | The selected loan or `/loans`. **My impact** opens `/portfolio`. |
 | Partner | `partner@kredo.test` | `/partner` — borrowers, applications, collections |
 | Admin | `admin@kredo.test` | `/admin` — review queues, moderation, audit |
 
