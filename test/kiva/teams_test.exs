@@ -65,6 +65,60 @@ defmodule Kiva.TeamsTest do
     assert [%{title: "Weaving loan"}] = summary.recent
   end
 
+  test "the total counts distinct loans, including those outside the recent eight", %{
+    lender: lender
+  } do
+    team = Teams.create_team(lender, %{"name" => "Cooperative", "visibility" => "public"})
+    loans = for _ <- 1..9, do: loan_fixture().loan
+    for loan <- loans, do: Portfolio.lend(lender, loan.id, 2500, team.id)
+    last = List.last(loans)
+    Portfolio.lend(lender, last.id, 5000, team.id)
+    unrelated = loan_fixture().loan
+    Portfolio.lend(lender, unrelated.id, 2500)
+
+    summary = Teams.team_lending_summary(team.id, "en")
+    assert summary.count == 9
+    assert length(summary.recent) == 8
+    assert Enum.map(summary.recent, & &1.slug) == Enum.map(Enum.reverse(tl(loans)), & &1.slug)
+    assert hd(summary.recent).amount_cents == 7500
+  end
+
+  test "team sources never expose hidden translations or empty message cards", %{lender: lender} do
+    team =
+      Teams.create_team(lender, %{"name" => "Tejedoras Unidas", "source_locale_code" => "es"})
+
+    Teams.upsert_team_lc(%{
+      lending_team_id: team.id,
+      locale_code: "en",
+      name: "Draft",
+      translation_status: "draft"
+    })
+
+    post = Teams.add_post(team.id, lender, "Oculto", "es")
+
+    Repo.update_all(from(t in Kiva.Teams.TeamPostLc, where: t.team_post_id == ^post.id),
+      set: [translation_status: "rejected"]
+    )
+
+    assert [%{name: "Tejedoras Unidas"}] = Teams.list_user_teams(lender.id, "de")
+
+    assert %{name: "Tejedoras Unidas", resolved_locale: "es", posts: []} =
+             Teams.get_localized_team(team.slug, "de")
+
+    Teams.upsert_team_lc(%{
+      lending_team_id: team.id,
+      locale_code: "en",
+      name: "Weavers",
+      translation_status: "published",
+      version: 2
+    })
+
+    assert %{name: "Weavers", resolved_locale: "en"} = Teams.get_localized_team(team.slug, "de")
+
+    assert %{name: "Tejedoras Unidas", fallback_used: false} =
+             Teams.get_localized_team(team.slug, "es")
+  end
+
   test "team page falls back when locale missing", %{lender: lender} do
     team =
       Teams.create_team(lender, %{

@@ -107,6 +107,7 @@ defmodule Kiva.Teams do
         team.posts
         |> Enum.sort_by(& &1.inserted_at, {:desc, DateTime})
         |> Enum.map(&localize_post(&1, locale, authors, members, team.owner_user_id))
+        |> Enum.reject(&is_nil(&1.body))
 
       Map.merge(base, %{posts: posts, member_count: team.member_count})
     end
@@ -186,33 +187,44 @@ defmodule Kiva.Teams do
     |> Enum.map(fn t -> %{id: t.id, name: team_name(t, locale)} end)
   end
 
-  @doc "Recent lendings attributed to a team (the team's lending feed)."
+  @doc "Count every team loan and show the team total for each of the eight most recent loans."
   def team_lending_summary(team_id, locale) do
-    lendings =
+    # The window counts grouped loans before the limit, even for repeated contributions.
+    rows =
       Repo.all(
-        from l in Kiva.Portfolio.Lend,
+        from loan in Kiva.Lending.Loan,
+          join: l in Kiva.Portfolio.Lend,
+          on: l.loan_id == loan.id,
           where: l.lending_team_id == ^team_id,
-          order_by: [desc: l.inserted_at],
+          group_by: loan.id,
+          order_by: [desc: max(l.inserted_at), desc: max(l.id)],
+          select: {loan, type(sum(l.amount_cents), :integer), over(count(), [])},
           limit: 8,
-          preload: [loan: :translations]
+          preload: [:translations]
       )
 
     recent =
-      Enum.map(lendings, fn l ->
+      Enum.map(rows, fn {loan, amount, _count} ->
         title =
-          case Resolver.resolve_public(l.loan.translations, locale).row do
-            nil -> l.loan.slug
+          case Resolver.resolve_public(loan.translations, locale).row do
+            nil -> loan.slug
             row -> row.title
           end
 
-        %{title: title, amount_cents: l.amount_cents, slug: l.loan.slug}
+        %{title: title, amount_cents: amount, slug: loan.slug}
       end)
 
-    %{count: length(lendings), recent: recent}
+    count =
+      case rows do
+        [{_, _, count} | _] -> count
+        [] -> 0
+      end
+
+    %{count: count, recent: recent}
   end
 
   defp team_name(%Team{} = t, locale) do
-    case Resolver.resolve_public(t.translations, locale).row do
+    case resolve_team_text(t.translations, locale, :name).row do
       nil -> t.slug
       row -> row.name
     end
@@ -295,8 +307,24 @@ defmodule Kiva.Teams do
   end
 
   # --- helpers ---
+  # A team or post can have just its original text. Keep the requested language
+  # and English first, then use only a public source and report its actual locale.
+  defp resolve_team_text(rows, locale, field) do
+    rows = Enum.reject(rows, &(String.trim(Map.get(&1, field) || "") == ""))
+    result = Resolver.resolve_public(rows, locale)
+
+    if result.missing do
+      case Enum.find(Resolver.display_rows(rows), & &1.is_source) do
+        nil -> result
+        source -> %{result | row: source, locale: source.locale_code, missing: false}
+      end
+    else
+      result
+    end
+  end
+
   defp localize_team(%Team{} = team, locale) do
-    res = Resolver.resolve_public(team.translations, locale)
+    res = resolve_team_text(team.translations, locale, :name)
 
     %{
       team: team,
@@ -310,7 +338,7 @@ defmodule Kiva.Teams do
   end
 
   defp localize_post(%TeamPost{} = post, locale, authors, members, owner_id) do
-    res = Resolver.resolve_public(post.translations, locale)
+    res = resolve_team_text(post.translations, locale, :body)
     author = post.author_user_id && Map.get(authors, post.author_user_id)
     membership = post.author_user_id && Map.get(members, post.author_user_id)
 

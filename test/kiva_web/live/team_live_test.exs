@@ -18,6 +18,33 @@ defmodule KivaWeb.TeamLiveTest do
     %{lender: lender, team: team}
   end
 
+  test "a visitor sees the published Spanish team and post when English is absent", %{
+    conn: conn,
+    lender: lender
+  } do
+    team =
+      Teams.create_team(lender, %{
+        "name" => "Tejedoras Unidas Supporters",
+        "tagline" => "Apoyo a las artesanas",
+        "source_locale_code" => "es",
+        "visibility" => "public"
+      })
+
+    Teams.add_post(team.id, lender, "Gracias por su apoyo.", "es")
+
+    {:ok, index, _} = live(conn, ~p"/teams")
+    assert has_element?(index, "a[href='/teams/#{team.slug}'] h3", "Tejedoras Unidas Supporters")
+
+    {:ok, view, _} =
+      index |> element("a[href='/teams/#{team.slug}']") |> render_click() |> follow_redirect(conn)
+
+    assert has_element?(view, "h1", "Tejedoras Unidas Supporters")
+    assert has_element?(view, "h1 + .badge", "ES")
+    assert has_element?(view, "p", "Apoyo a las artesanas")
+    assert has_element?(view, ".card-body p", "Gracias por su apoyo.")
+    assert has_element?(view, "button[phx-click=translate_post]", "Translate to English")
+  end
+
   test "teams index lists teams", %{conn: conn} do
     {:ok, _view, html} = live(conn, ~p"/teams")
     assert html =~ "Existing Team"

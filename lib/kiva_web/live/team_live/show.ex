@@ -71,7 +71,7 @@ defmodule KivaWeb.TeamLive.Show do
         <.icon name="hero-arrow-left" class="size-4" /> {gettext("All teams")}
       </.link>
 
-      <div class="flex items-start gap-4 mt-2">
+      <div class="flex flex-col sm:flex-row items-start gap-4 mt-2">
         <div class="size-16 rounded-2xl bg-gradient-to-br from-primary/20 to-accent/20 flex items-center justify-center shrink-0 overflow-hidden">
           <img
             :if={@team.team.image_url}
@@ -83,7 +83,7 @@ defmodule KivaWeb.TeamLive.Show do
             {String.first(@team.name || "T")}
           </span>
         </div>
-        <div class="min-w-0">
+        <div class="min-w-0 max-w-full [overflow-wrap:anywhere]">
           <div class="flex items-center gap-2 flex-wrap">
             <h1 class="font-display text-3xl sm:text-4xl font-semibold text-secondary leading-tight">
               {@team.name}
@@ -108,10 +108,12 @@ defmodule KivaWeb.TeamLive.Show do
       <ul :if={@lending.recent != []} class="mt-2 space-y-1">
         <li
           :for={r <- @lending.recent}
-          class="text-sm flex justify-between border-b border-base-200 pb-1"
+          class="text-sm flex justify-between gap-3 border-b border-base-200 pb-1"
         >
-          <.link navigate={~p"/loans/#{r.slug}"} class="link">{r.title}</.link>
-          <span>{money(r.amount_cents, "USD", @locale)}</span>
+          <.link navigate={~p"/loans/#{r.slug}"} class="link [overflow-wrap:anywhere]">
+            {r.title}
+          </.link>
+          <span class="shrink-0">{money(r.amount_cents, "USD", @locale)}</span>
         </li>
       </ul>
 
