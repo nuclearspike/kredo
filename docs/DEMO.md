@@ -1,6 +1,6 @@
 # Kredo in three minutes
 
-An AI-assisted engineering prototype directed by Paul Ericksen. **Every person,
+An AI-assisted engineering prototype directed by [@nuclearspike](https://github.com/nuclearspike). **Every person,
 loan and payment shown is simulated.** Kredo is independent of Kiva and separate
 from the KivaLens product. This is a guided demo of a local application, not a
 live lending service.
@@ -15,7 +15,9 @@ information and a lending action into one view. This demonstrates domain
 modeling and a data-driven interface; it does not promise repayment or process
 real funds.
 
-[Inspect a sample loan screen](screenshots/04-loan-detail-construction-materials.webp).
+Follow [Salma’s loan through sign-in and confirmation](screenshots/README.md#from-sign-in-to-confirmation).
+Then open [Tejedoras Unidas Supporters](screenshots/README.md#team-detail).
+Compare the total for all 135 loans with the eight most recent loans.
 
 ## 2. Change perspective and language (about one minute)
 
@@ -33,9 +35,11 @@ Compare the same loan across three accounts after a repayment.
 2. As the partner, open **Due today** or **Overdue**. Use **Record repayment** for one receipt. **Due later** shows future dates.
 3. As the lender, open **My impact**. Select the loan under **Latest change**. Compare the payment with the borrower portal. The lender sees their own share. The total repaid does not establish a spendable balance.
 
-The [earlier My impact screenshot](screenshots/09-lender-my-impact.webp) predates the change.
+In the [borrower portal](screenshots/16-borrower-portal-en.webp), Rosa sees a
+$118.75 payment. In [My impact](screenshots/09-lender-my-impact.webp), Morgan
+sees a $28.13 share of that payment.
 
-Use the partner workspace to record daily repayments.
+Use the [partner workspace](screenshots/README.md#daily-repayments) to record daily repayments.
 
 1. Check each group and its total. Open a group and search for a borrower or loan.
 2. Use **Add receipt** for each payment you received. Only select a whole page if you received every payment on that page.
@@ -43,7 +47,9 @@ Use the partner workspace to record daily repayments.
 4. Select **Confirm payments**. To test a conflict, record one of the same payments in another tab before this step.
 5. Check the accepted count and any old receipts. Remove a stale receipt before you select a different installment for that loan.
 
-Use the same demo loan for each step of an application correction.
+Compare the [staff review](screenshots/30-admin-review.webp) with the
+[partner’s correction form](screenshots/31-partner-correction.webp).
+Use the same loan for each step.
 
 1. As the partner, submit a draft. As admin, request a source change with a reason.
 2. As the partner, open **Correct application**, edit the title and submit. The borrower portal shows the next actor.
@@ -63,13 +69,13 @@ offline mode.
 Look at [`Kiva.Commands`](../lib/kiva/commands.ex),
 [API compatibility tests](../test/kiva_web/kiva_v1/rest_test.exs) and the
 [actor-journey audit](storytime/SYNTHESIS_five_actor_audit_2026-08-12.md).
-The October 23 check passed **320 tests**. Tests support specific behavior;
-they do not establish production readiness.
+See the [December checks](../README.md#december-25-verification) for tests of these workflows.
 
 ## Run the local walkthrough
 
-Follow [the README setup](../README.md#running-it), then visit
-`http://127.0.0.1:4100`. Keep the development service on localhost.
+Follow the [README setup](../README.md#running-it). For the full gallery dataset,
+[add the optional 200 loans](../README.md#generating-fake-data-at-any-scale)
+to a fresh demo database. Visit `http://localhost:4100`. Keep the service on localhost.
 
 - Start as a visitor. Open **Loans** and choose a borrower.
 - Choose **Support** in the drawer or **Lend to** on the full page.
@@ -84,15 +90,13 @@ The seeded database is a demonstration world. Do not enter client data,
 real financial information or reusable credentials. Do not run `mix ecto.reset`
 on an existing database to recover a failed demo: it drops data. Keep an existing
 installation intact and use a separate local checkout/database for experiments.
-If setup is unavailable, this walkthrough and the [24-screen gallery](screenshots/README.md)
+If setup is unavailable, this walkthrough and the [31-screen gallery](screenshots/README.md)
 remain usable without signing in.
 
 ## Evidence and limits
 
-The gallery screenshots above were captured August 12, 2026 from generated demo
-data. They are labeled historical examples, not proof of a newly deployed
-service. Fresh October checks and unresolved limits are listed in
-[Release readiness](RELEASE-READINESS.md). Lending, settlement, translation,
-moderation and attestations have the limitations described in the README.
+The December 25, 2026 screenshots show a local demo with synthetic records.
+The [October release record](RELEASE-READINESS.md) covers the public source.
+The [current limits](../README.md#known-limits) apply to the demo.
 
 [Back to the project](../README.md) · [Portfolio case study](PORTFOLIO.md)

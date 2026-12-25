@@ -42,7 +42,8 @@ a complete read-only introduction.
   reviewed text-file types. Generated bulk CSVs, dependencies and build output
   are ignored. No private session transcripts are included.
 - Existing screenshots and demo-content generator document synthetic stories,
-  people and AI-generated portraits. The public gallery is dated August 12.
+  people and AI-generated portraits. The original gallery was dated August 12.
+  The [current gallery](screenshots/README.md) shows the December 25 local demo.
 - The existing PolyForm Noncommercial license, copyright notice and additional
   grant to Kiva Microfunds are preserved. This preparation does not change rights.
 

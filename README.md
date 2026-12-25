@@ -14,7 +14,7 @@ Kredo runs locally with Elixir, Phoenix LiveView and PostgreSQL. It uses
 synthetic people, loans and payments. This independent experiment has no
 affiliation with Kiva Microfunds. It is separate from KivaLens.
 
-[Three-minute demo](docs/DEMO.md) · [Run locally](#running-it) ·
+[Three-minute demo](docs/DEMO.md) · [Screenshots](docs/screenshots/README.md) · [Run locally](#running-it) ·
 [What changed](#what-changed-in-december) · [Project hours](#the-experiment) ·
 [Known limits](#known-limits) · [License](#license)
 
@@ -58,12 +58,13 @@ mistake, a retry or a change in another tab.
 | Lender | Confirm an exact amount. If only $25 remains, Kredo rejects a $100 request and asks for a new choice. A checkout retry cannot duplicate a contribution. | [Contribution tests](test/kiva/contribution_test.exs) |
 | Partner | Separate overdue, current and future installments. Select receipts across pages, preview the total and retry only the receipts that need attention. | [Receipt tests](test/kiva_web/live/daily_repayments_live_test.exs) |
 | Borrower and lenders | Check the same repayment from separate accounts. The borrower sees the next amount due or the end of the loan. Each lender sees their own share. | [Repayment tests](test/kiva_web/live/shared_loan_facts_test.exs) |
+| Team visitor | See the team’s original name and posts when English is unavailable. Check the total number of distinct loans and the amounts for the eight most recent loans. | [Team tests](test/kiva/teams_test.exs) · [Browser test](test/browser/teams.mjs) |
 | Auditor | Trace the history of a loan even when an optional field contains a value that JSON cannot represent. | [Audit tests](test/kiva/provenance_test.exs) |
 
 ### December 25 verification
 
-[GitHub CI passed](https://github.com/nuclearspike/kredo/actions/runs/51749025083).
-The local suite passed **375 tests**, up from 320 at the
+[GitHub CI passed for the December merge](https://github.com/nuclearspike/kredo/actions/runs/51749025083).
+With the team regressions, the local suite passed **378 tests**, up from 320 at the
 [October release](docs/RELEASE-READINESS.md). One [batch test](test/kiva/daily_repayments_test.exs)
 confirmed **1,992 receipts** in a single operation. A separate
 [browser test](test/browser/repayments.mjs) checked cancellation, two tabs,
@@ -72,8 +73,11 @@ partial success and retry. It checked 11 control groups in German at two widths,
 
 [![Kredo home page with loan cards for three borrowers](docs/screenshots/02-home.webp)](docs/screenshots/README.md)
 
-The [24-screen gallery](docs/screenshots/README.md) shows the August 12 build.
-Use the [demo](docs/DEMO.md) for the December steps.
+The [31-screen gallery](docs/screenshots/README.md) shows the December 25 demo.
+See the [team profile](docs/screenshots/README.md#team-detail), compare
+[Rosa’s payment](docs/screenshots/README.md#the-borrower) with
+[the lender’s share](docs/screenshots/README.md#my-impact), or follow
+[a partner’s daily repayments](docs/screenshots/README.md#daily-repayments).
 
 ## What it actually does
 
@@ -195,8 +199,19 @@ starts a local server and uses an isolated test transaction.
 
 ### Generating fake data at any scale
 
-The default demo includes 200 loans with content in five languages.
-The [data generator](scripts/loan_gen/README.md) uses 208 templates and
+A fresh `mix setup` creates three loans. To add the 200 loans, contributions
+and team posts used in the gallery, run this command once on a fresh demo
+database after setup.
+
+```bash
+mix run priv/repo/seeds_loans.exs
+```
+
+With the expanded demo open on localhost, run `node test/browser/teams.mjs`
+to check the team profile at three widths. The test uses the same browser
+tools as the repayment check.
+
+For larger datasets, the [data generator](scripts/loan_gen/README.md) uses 208 templates and
 needs no API key. It reads the current database IDs and writes CSV files
 to `scripts/loan_gen/csv/`. Git ignores these files.
 
